@@ -25,7 +25,6 @@ def migrate(dsn: str) -> None:
     with psycopg.connect(dsn, connect_timeout=3) as connection:
         connection.execute("SELECT pg_advisory_xact_lock(730214001)")
 
-        # Keep a checksum for every applied migration.
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -36,7 +35,6 @@ def migrate(dsn: str) -> None:
             """
         )
 
-        # File names define migration order.
         for path in sorted(MIGRATIONS.glob("*.sql")):
             content = path.read_bytes()
             checksum = hashlib.sha256(content).hexdigest()
@@ -106,7 +104,6 @@ class Database:
                 with self.transaction() as connection:
                     result = operation(connection)
 
-                # Return only after the transaction has committed.
                 return result
 
             except (
@@ -116,11 +113,9 @@ class Database:
             ):
                 attempt += 1
 
-                # Retry transient concurrency failures a limited number of times.
                 if attempt == 3:
                     raise
 
-                # Small jitter prevents concurrent retries from lining up again.
                 time.sleep(random.uniform(0.01, 0.03) * attempt)
 
     def ready(self) -> bool:
@@ -138,7 +133,6 @@ class Database:
             if {r["version"]: r["checksum"] for r in rows} != expected:
                 return False
 
-            # The service must be able to read and modify every core table.
             for name in ("jobs", "tasks", "workers", "task_attempts"):
                 row = connection.execute(
                     """

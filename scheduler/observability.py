@@ -27,7 +27,6 @@ def configure_logs(component: str) -> None:
 
 
 def event(name: str, *, level: int = logging.INFO, **fields: object) -> None:
-    # Emit structured JSON so logs can be searched and correlated consistently.
     logger.log(
         level,
         json.dumps(
@@ -148,7 +147,6 @@ class Metrics:
 
             return tasks, workers, occupied, age
 
-        # Read all database-backed gauges from the same transaction snapshot.
         tasks, workers, occupied, age = db.run(read)
 
         counts = {row["status"]: row["n"] for row in tasks}
@@ -164,6 +162,5 @@ class Metrics:
 
         self.oldest.set(float(age))
 
-        # Export the most useful connection-pool pressure indicators.
         for key in ("pool_size", "pool_available", "requests_waiting"):
             self.pool.labels(key).set(db.pool.get_stats().get(key, 0))

@@ -120,7 +120,6 @@ class Worker:
         self.stop = threading.Event()
         self.lock = threading.Lock()
 
-        # Reserve capacity locally before asking the scheduler for work.
         self.semaphore = threading.BoundedSemaphore(capacity)
         self.slots: dict[str, Slot] = {}
         self.pending_claim: str | None = None
@@ -300,8 +299,6 @@ class Worker:
                         slot.completion = self._failure(code)
 
                     except Exception as exc:
-                        # Unexpected executor failures are reported remotely
-                        # and logged locally with the traceback.
                         exception_event("execution_error", exc, worker_id=self.id, attempt_id=attempt_id)
                         slot.completion = self._failure("EXECUTION_ERROR")
 
@@ -432,11 +429,9 @@ class Worker:
                     if not claimed:
                         poll_seconds = self.settings["pollIntervalMs"] / 1000
 
-                        # Poll aggressively while local work is still progressing.
                         if self.slots:
                             poll_seconds = min(0.05, poll_seconds)
                         else:
-                            # Jitter idle polling so workers do not synchronize.
                             poll_seconds *= random.uniform(0.8, 1.2)
 
                         self.stop.wait(poll_seconds)

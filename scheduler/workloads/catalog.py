@@ -21,7 +21,6 @@ def range_partitions(payload: Payload, count: int) -> Iterator[tuple[int, dict[s
 
     start = payload.from_inclusive
 
-    # Split the original interval into contiguous, non-overlapping partitions.
     for index, size in enumerate(partition_sizes(payload.work_units, count)):
         end = start + size
 
@@ -36,7 +35,6 @@ def partition_sizes(units: int, count: int) -> Iterator[int]:
 
     q, r = divmod(units, count)
 
-    # Distribute the remainder across the first partitions.
     for index in range(count):
         yield q + (index < r)
 
@@ -62,7 +60,6 @@ def validate_prime(payload: Payload, result: TaskResult) -> None:
     assert isinstance(payload, PrimePayload)
     assert isinstance(result, PrimeCountResult)
 
-    # A partition cannot contain more primes than numbers.
     if result.prime_count > payload.work_units:
         raise ValueError("primeCount exceeds interval length")
 
@@ -71,8 +68,6 @@ def validate_sum(payload: Payload, result: TaskResult) -> None:
     assert isinstance(payload, RangeSumPayload)
     assert isinstance(result, RangeSumResult)
 
-    # Any valid sum must lie between summing the minimum
-    # and maximum possible value for every element.
     if (
         not payload.work_units * payload.from_inclusive
         <= result.range_sum
@@ -85,7 +80,6 @@ def validate_monte_carlo(payload: Payload, result: TaskResult) -> None:
     assert isinstance(payload, MonteCarloPayload)
     assert isinstance(result, MonteCarloResult)
 
-    # The worker must report exactly the number of assigned samples.
     if result.samples != payload.samples:
         raise ValueError("samples must match the assigned partition")
 
@@ -121,7 +115,6 @@ class Workload:
     reduce: Callable[[Iterable[Mapping[str, int]]], dict[str, int | float]]
 
     def validate_result(self, payload: Mapping[str, object], result: TaskResult) -> None:
-        # Result type must match the workload that produced the task.
         if type(result) is not self.result_type:
             raise ValueError("Result schema does not match task operation")
 

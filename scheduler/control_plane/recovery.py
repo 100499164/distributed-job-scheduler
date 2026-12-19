@@ -20,12 +20,10 @@ class Recovery:
 
     def offline(self, worker_id: UUID) -> bool:
         def transaction(c: Connection[Row]) -> bool:
-            # Lock and reload the worker before deciding whether it is dead.
             worker = self.scheduler._worker(c, worker_id)
 
             now = db_now(c)
 
-            # A worker is only marked offline once its heartbeat has really expired.
             if worker["status"] == "ONLINE" and not session_valid(
                 worker, now, self.settings.worker_timeout_ms
             ):
@@ -58,14 +56,11 @@ class Recovery:
         return changed
 
     def expire(self, attempt_id: UUID) -> Row | None:
-        # Jitter avoids every retry becoming ready at exactly the same time.
         jitter = random.uniform(0.8, 1.2)
 
         def transaction(c: Connection[Row]) -> Row | None:
-            # Reload the full ownership chain before expiring anything.
             worker, task, attempt = self.scheduler._attempt(c, attempt_id)
 
-            # Finished attempts are no longer recovery candidates.
             if attempt["status"] not in ("ASSIGNED", "RUNNING"):
                 return None
 
@@ -73,7 +68,6 @@ class Recovery:
 
             now = db_now(c)
 
-            # Worker loss takes priority over lease/deadline expiration.
             if not session_valid(worker, now, self.settings.worker_timeout_ms):
                 reason = "WORKER_LOST"
 
@@ -87,13 +81,11 @@ class Recovery:
                 # The candidate may have been renewed while waiting for locks.
                 return None
 
-            # Active task and attempt states must always move together.
             if task["status"] != attempt["status"]:
                 raise RuntimeError("Active task/attempt invariant violation")
 
             transition("attempt", attempt["status"], "EXPIRED")
 
-            # Decide whether this task should retry or fail permanently.
             state = retry_state(task["attempt_count"], task["max_retries"], reason)
 
             c.execute(
@@ -107,7 +99,6 @@ class Recovery:
                 (now, reason, attempt_id),
             )
 
-            # Update the task and job consistently with the expired attempt.
             self.scheduler._finish_task(c, task, job, now, state, reason, jitter)
 
             self.scheduler.hook("recovery_before_commit", c)
@@ -139,7 +130,6 @@ class Recovery:
         started = time.monotonic()
 
         try:
-            # First find workers whose heartbeat has expired.
             workers = self.db.run(
                 lambda c: c.execute(
                     """
@@ -213,5 +203,4 @@ class Recovery:
                 event("invariant_violation", task_id=row["id"], reason="ACTIVE_TASK_WITHOUT_ACTIVE_ATTEMPT")
 
         finally:
-            # Record sweep duration even if recovery exits early or fails.
             self.scheduler.metrics.sweep.observe(time.monotonic() - started)

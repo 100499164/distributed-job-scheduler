@@ -52,7 +52,6 @@ class Scheduler:
         self.metrics = metrics or Metrics()
 
     def _worker(self, c: Connection[Row], worker_id: UUID) -> Row:
-        # Lock the worker before making decisions about its session or capacity.
         row = c.execute("SELECT * FROM workers WHERE id=%s FOR UPDATE", (worker_id,)).fetchone()
 
         if row is None:
@@ -96,11 +95,9 @@ class Scheduler:
     def _valid(self, worker: Row, task: Row, attempt: Row, now: datetime, allowed: set[str]) -> None:
         self._session(worker, now)
 
-        # Reject stale or expired attempts before changing any state.
         if attempt["status"] not in allowed or not attempt_valid(attempt, now):
             raise Conflict("STALE_ATTEMPT", f"Attempt is not executable ({attempt['status']})")
 
-        # Active task and attempt states must always match.
         if task["status"] != attempt["status"]:
             raise Conflict("INVARIANT_VIOLATION", "Task and active attempt disagree", 503)
 
@@ -121,7 +118,6 @@ class Scheduler:
             raise Conflict("CAPACITY_LIMIT", "Capacity exceeds configured limit", 400)
 
         def transaction(c: Connection[Row]) -> Row:
-            # Registration is idempotent for the same worker identity.
             c.execute(
                 """
                 INSERT INTO workers(
@@ -148,7 +144,6 @@ class Scheduler:
 
             self._session(worker, db_now(c))
 
-            # A worker ID cannot be reused with different registration data.
             if (
                 worker["hostname"],
                 worker["version"],
@@ -190,7 +185,6 @@ class Scheduler:
 
                 transition("task", "ASSIGNED", "RUNNING")
 
-                # Execution cannot outlive the absolute execution deadline.
                 deadline = now + timedelta(milliseconds=self.settings.max_execution_ms)
 
                 lease = min(now + timedelta(milliseconds=self.settings.execution_lease_ms), deadline)
@@ -237,7 +231,6 @@ class Scheduler:
         return result
 
     def _job(self, c: Connection[Row], job_id: UUID) -> Row:
-        # Lock the job before updating aggregate task counters.
         job = required_row(c.execute("SELECT * FROM jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone())
 
         self.hook("job_locked", c)
@@ -256,7 +249,6 @@ class Scheduler:
     ) -> None:
         transition("task", task["status"], new_state)
 
-        # Retryable tasks go back to the queue after their backoff delay.
         if new_state == "RETRY_WAIT":
             c.execute(
                 """
@@ -291,7 +283,6 @@ class Scheduler:
         elif new_state == "FAILED":
             failed += 1
 
-        # A job finishes only when every task reached a terminal state.
         finished = completed + failed == job["task_count"]
 
         state = "RUNNING"
@@ -314,12 +305,10 @@ class Scheduler:
         )
 
     def complete(self, attempt_id: UUID, request: Completion) -> Row:
-        # Hash the completion so repeated requests can be handled idempotently.
         content = request.model_dump(mode="json", by_alias=True, exclude={"worker_id"})
 
         digest = fingerprint(content)
 
-        # Spread retries slightly to avoid synchronized retry bursts.
         jitter = random.uniform(0.8, 1.2)
 
         def transaction(c: Connection[Row]) -> tuple[Row, str]:
@@ -338,7 +327,6 @@ class Scheduler:
 
             self._valid(worker, task, attempt, now, {"RUNNING"})
 
-            # Validate successful results against the workload contract.
             if request.result is not None:
                 try:
                     workload(task["payload"]["operation"]).validate_result(task["payload"], request.result)
@@ -350,7 +338,6 @@ class Scheduler:
 
             error = request.error.code if request.error else None
 
-            # Failed attempts either retry or permanently fail the task.
             new_state = (
                 "COMPLETED"
                 if request.outcome == "SUCCEEDED"
@@ -410,7 +397,6 @@ class Scheduler:
             if len(request.active_attempt_ids) > worker["capacity"]:
                 raise Conflict("HEARTBEAT_LIMIT", "Attempt list exceeds session capacity", 400)
 
-            # Discover attempt ownership before locking their tasks.
             identities = c.execute(
                 """
                 SELECT id,task_id,worker_id
@@ -457,7 +443,6 @@ class Scheduler:
 
             self._session(worker, now)
 
-            # Heartbeat renews the worker session first.
             c.execute(
                 """
                 UPDATE workers
@@ -488,7 +473,6 @@ class Scheduler:
                     reason = "INVARIANT_VIOLATION"
 
                 else:
-                    # Never renew a lease past the execution deadline.
                     lease = min(
                         now + timedelta(milliseconds=self.settings.execution_lease_ms),
                         a["execution_deadline_at"],
@@ -539,7 +523,6 @@ class Scheduler:
 
             self._session(worker, db_now(c))
 
-            # Capacity is checked again after locking the worker.
             occupied = required_row(
                 c.execute(
                     """
@@ -555,7 +538,6 @@ class Scheduler:
             if occupied >= worker["capacity"]:
                 raise Conflict("CAPACITY_EXHAUSTED", "Reconcile local slots; do not register a new identity")
 
-            # Selection only returns work compatible with this worker.
             task = select_task(c, worker["supported_operations"])
 
             if task is None:
@@ -573,11 +555,9 @@ class Scheduler:
                 ).fetchone()
             )
 
-            # A claim should never target work belonging to a finished job.
             if job["status"] not in ("QUEUED", "RUNNING"):
                 raise Conflict("INVARIANT_VIOLATION", "Eligible task belongs to a terminal job", 503)
 
-            # Recheck operation compatibility before creating the attempt.
             if (
                 job["operation"] not in worker["supported_operations"]
                 or task["payload"]["operation"] != job["operation"]
@@ -590,7 +570,6 @@ class Scheduler:
 
             transition("task", task["status"], "ASSIGNED")
 
-            # The assignment lease limits how long a worker has to start.
             attempt = required_row(
                 c.execute(
                     """
@@ -629,7 +608,6 @@ class Scheduler:
                 (task["id"],),
             )
 
-            # The first accepted claim moves the job into RUNNING.
             if job["status"] == "QUEUED":
                 transition("job", job["status"], "RUNNING")
 

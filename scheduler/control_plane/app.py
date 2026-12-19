@@ -28,7 +28,6 @@ from scheduler.protocol.models import Claim, Completion, CreateJob, Heartbeat, O
 
 
 def error_response(code, message, status, identifier=None):
-    # Reuse the current request ID so errors can be matched with their logs.
     identifier = identifier or request_id.get() or str(uuid4())
 
     return JSONResponse(
@@ -48,14 +47,12 @@ class ProtocolMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
-        # Give each request an ID to correlate responses, metrics and logs.
         token = request_id.set(str(uuid4()))
         scope.setdefault("state", {})["request_id"] = request_id.get()
 
         started = time.monotonic()
 
         async def send_with_id(message):
-            # Add the request ID unless the response already has one.
             if message["type"] == "http.response.start":
                 has_request_id = any(name.lower() == b"x-request-id" for name, _ in message["headers"])
 
@@ -65,7 +62,6 @@ class ProtocolMiddleware:
             await send(message)
 
         try:
-            # Read the body here so we can validate it before FastAPI handles it.
             body = bytearray()
 
             while True:
@@ -87,7 +83,6 @@ class ProtocolMiddleware:
             if body:
 
                 def unique(pairs):
-                    # Reject duplicate keys instead of silently keeping one.
                     result = {}
 
                     for key, value in pairs:
@@ -99,7 +94,6 @@ class ProtocolMiddleware:
                     return result
 
                 def invalid_constant(value):
-                    # Reject values such as NaN or Infinity.
                     raise ValueError("Nonfinite number")
 
                 try:
@@ -141,7 +135,6 @@ def create_app(role=None, dsn=None, settings=None):
 
     dsn = dsn or os.environ["DATABASE_URL"]
 
-    # Support passwords mounted as files instead of keeping them in the DSN.
     if os.getenv("DATABASE_PASSWORD_FILE"):
         from psycopg.conninfo import make_conninfo
 
@@ -169,7 +162,6 @@ def create_app(role=None, dsn=None, settings=None):
         recovery = Recovery(app.state.scheduler, stop)
 
         def initialize():
-            # Keep retrying during startup while PostgreSQL becomes available.
             while not stop.is_set():
                 try:
                     # The API owns migrations.
@@ -177,7 +169,6 @@ def create_app(role=None, dsn=None, settings=None):
                         migrate(dsn)
 
                     if db.ready():
-                        # Recover stale work before the scheduler becomes ready.
                         if role == "scheduler":
                             recovery.sweep()
 
@@ -191,7 +182,6 @@ def create_app(role=None, dsn=None, settings=None):
                     event("startup_retry", reason=type(exc).__name__)
 
                 except Exception as exc:
-                    # Unexpected startup errors should not retry forever.
                     exception_event("startup_fatal_error", exc)
 
                     return
@@ -199,13 +189,11 @@ def create_app(role=None, dsn=None, settings=None):
                 stop.wait(1)
 
             if role == "scheduler":
-                # Periodically recover work left behind by dead workers.
                 while not stop.wait(settings.recovery_interval_ms / 1000):
                     try:
                         recovery.sweep()
 
                     except (psycopg.OperationalError, PoolTimeout) as exc:
-                        # A temporary DB error can simply be retried next time.
                         metrics.db_errors.inc()
 
                         exception_event("recovery_database_error", exc)
@@ -241,10 +229,6 @@ def create_app(role=None, dsn=None, settings=None):
     app.state.metrics = metrics
 
     app.add_middleware(ProtocolMiddleware, limit=settings.body_limit, metrics=metrics)
-
-    # -------------------------------------------------------------------------
-    # Errors
-    # -------------------------------------------------------------------------
 
     @app.exception_handler(Conflict)
     async def conflict(request, exc):
@@ -285,10 +269,6 @@ def create_app(role=None, dsn=None, settings=None):
 
         return error_response("INTERNAL_ERROR", "Internal server error", 500, identifier)
 
-    # -------------------------------------------------------------------------
-    # Health and metrics
-    # -------------------------------------------------------------------------
-
     @app.get("/health/live")
     def live():
         return {"status": "UP"}
@@ -305,7 +285,6 @@ def create_app(role=None, dsn=None, settings=None):
 
     @app.get("/metrics")
     def scrape(request: Request):
-        # DB-backed metrics only make sense once startup has finished.
         if request.app.state.initialized:
             metrics.refresh(request.app.state.db)
 
@@ -316,10 +295,6 @@ def create_app(role=None, dsn=None, settings=None):
             raise Conflict("NOT_READY", "Schema is not ready", 503)
 
         return request.app.state.jobs
-
-    # -------------------------------------------------------------------------
-    # Public API
-    # -------------------------------------------------------------------------
 
     if role == "api":
 
@@ -382,14 +357,9 @@ def create_app(role=None, dsn=None, settings=None):
         def get_worker(request: Request, worker_id: UUID):
             return jobs(request).worker(worker_id)
 
-    # -------------------------------------------------------------------------
-    # Internal scheduler API
-    # -------------------------------------------------------------------------
-
     else:
 
         def scheduler(request):
-            # Reuse the same readiness check as the public API.
             jobs(request)
 
             return request.app.state.scheduler
@@ -406,7 +376,6 @@ def create_app(role=None, dsn=None, settings=None):
         def claim(request: Request, body: Claim):
             result = scheduler(request).claim(body)
 
-            # No assignment right now is not an error.
             return result if result else Response(status_code=204)
 
         @app.post("/internal/v1/attempts/{attempt_id}/start")

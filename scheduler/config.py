@@ -33,7 +33,6 @@ class Settings:
         if self.heartbeat_interval_ms >= min(self.worker_timeout_ms, self.execution_lease_ms):
             raise ValueError("Heartbeat interval must be below worker timeout and execution lease")
 
-        # Keep runtime configuration inside the limits supported by the protocol.
         if self.max_tasks > 10000 or self.max_capacity > 64:
             raise ValueError("Configured limits exceed the supported maximum")
 

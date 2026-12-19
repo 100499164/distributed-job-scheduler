@@ -15,7 +15,6 @@ def prime_count(start: int, end: int, cancelled: Callable[[], bool] = lambda: Fa
 
     count = int(start <= 2 < end)
 
-    # Only odd numbers need to be checked after handling 2 separately.
     for number in range(max(3, start | 1), end, 2):
         if cancelled():
             raise Cancelled()
@@ -23,7 +22,6 @@ def prime_count(start: int, end: int, cancelled: Callable[[], bool] = lambda: Fa
         bound, divisor = isqrt(number), 3
 
         while divisor <= bound and number % divisor:
-            # Periodically yield to cancellation during expensive primality checks.
             if divisor % 255 == 0 and cancelled():
                 raise Cancelled()
 
@@ -52,7 +50,6 @@ def execute_sum(payload: Payload, cancelled: Callable[[], bool]) -> dict[str, in
 
     count = payload.to_exclusive - payload.from_inclusive
 
-    # Arithmetic-series formula avoids iterating over the full range.
     return {"rangeSum": (count * (payload.from_inclusive + payload.to_exclusive - 1) // 2)}
 
 
@@ -66,7 +63,6 @@ def execute_monte_carlo(payload: Payload, cancelled: Callable[[], bool]) -> dict
     inside = 0
 
     for index in range(payload.samples):
-        # Avoid checking the cancellation flag on every sample.
         if index % 1024 == 0 and cancelled():
             raise Cancelled()
 
@@ -91,7 +87,6 @@ def execute(payload: Mapping[str, object], cancelled: Callable[[], bool] = lambd
     if not isinstance(operation, str):
         raise UnsupportedOperation("Operation must be a string")
 
-    # The catalog owns payload/result validation for each workload.
     definition = workload(operation)
     executor = EXECUTORS.get(operation)
 

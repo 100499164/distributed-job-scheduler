@@ -20,10 +20,8 @@ def wire(row: Row) -> Row:
     if "_task_results" in row:
         results = row.pop("_task_results")
 
-        # Only reduce task results once the whole job has completed.
         row["result"] = workload(row["operation"]).reduce(results) if row["status"] == "COMPLETED" else None
 
-    # API responses use camelCase while the database keeps snake_case.
     return {camel(k): v for k, v in row.items()}
 
 
@@ -41,13 +39,11 @@ def decode_cursor(
         return None
 
     try:
-        # Keep cursors bounded before decoding arbitrary input.
         if len(cursor) > 1024:
             raise ValueError()
 
         value = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
 
-        # The cursor must belong to this query and contain the expected values.
         if value[0] != kind or len(value) != len(types) + 1:
             raise ValueError()
 
@@ -57,7 +53,6 @@ def decode_cursor(
         raise Conflict("INVALID_CURSOR", "Invalid pagination cursor", 400) from None
 
 
-# Job view including the reduced result once the job is complete.
 JOB_SELECT = """
 SELECT
     j.id,
@@ -86,7 +81,6 @@ FROM jobs j
 """
 
 
-# Task view including retry count and successful result.
 TASK_SELECT = """
 SELECT
     t.*,
@@ -101,7 +95,6 @@ FROM tasks t
 """
 
 
-# Worker view with its current slot usage.
 WORKER_SELECT = """
 SELECT
     w.*,
@@ -128,22 +121,18 @@ class Jobs:
         if request.task_count > self.settings.max_tasks:
             raise Conflict("TASK_LIMIT", "Too many tasks", 400)
 
-        # Use the configured default when the client does not set a retry budget.
         retries = (
             request.max_retries if request.max_retries is not None else self.settings.default_max_retries
         )
 
-        # Normalize the request before hashing it for idempotency checks.
         normalized = request.model_dump(by_alias=True, mode="json")
 
         normalized["maxRetries"] = retries
 
-        # Detect reuse of the same key with different request content.
         digest = fingerprint(normalized)
 
         job_id = uuid4()
 
-        # Split the job into task payloads before entering the transaction.
         rows = [
             (uuid4(), index, payload) for index, payload in partitions(request.payload, request.task_count)
         ]
@@ -179,7 +168,6 @@ class Jobs:
             ).fetchone()
 
             if not inserted:
-                # The key already exists, so load the original job.
                 existing = c.execute(
                     """
                     SELECT *
@@ -191,13 +179,11 @@ class Jobs:
 
                 assert existing is not None
 
-                # Same key is only valid when the request itself is identical.
                 if existing["request_hash"] != digest:
                     raise Conflict("IDEMPOTENCY_CONFLICT", "Key already used with different content")
 
                 return self._created(existing), False
 
-            # Tasks are inserted in the same transaction as the job.
             with c.cursor() as cursor:
                 cursor.executemany(
                     """
@@ -253,7 +239,6 @@ class Jobs:
 
         after = decode_cursor(cursor, kind, (datetime.fromisoformat, UUID))
 
-        # Build filters separately so status and pagination can be combined.
         conditions: list[str] = []
         params: list[object] = []
 
@@ -262,7 +247,6 @@ class Jobs:
             params.append(status)
 
         if after:
-            # Cursor timestamps must be timezone-aware to keep ordering clear.
             if not isinstance(after[0], datetime) or after[0].tzinfo is None:
                 raise Conflict("INVALID_CURSOR", "Cursor time requires timezone", 400)
 
@@ -281,7 +265,6 @@ class Jobs:
         )
 
     def list_tasks(self, job_id: UUID, limit: int, cursor: str | None = None) -> Row:
-        # This also verifies that the job exists.
         self.job(job_id)
 
         kind = "tasks:" + str(job_id)
@@ -305,10 +288,8 @@ class Jobs:
         )
 
     def attempts(self, task_id: UUID) -> Row:
-        # This also verifies that the task exists.
         self.task(task_id)
 
-        # Attempts are returned in execution order.
         rows = self.db.run(
             lambda c: c.execute(
                 """
@@ -349,10 +330,8 @@ class Jobs:
         )
 
     def _page(self, query: str, params: Sequence[object], limit: int, kind: str, keys: Sequence[str]) -> Row:
-        # Fetch one extra row to know whether another page exists.
         rows = self.db.run(lambda c: c.execute(query, params).fetchall())
 
-        # The cursor points to the last row actually returned to the client.
         next_cursor = encode_cursor(kind, [rows[limit - 1][k] for k in keys]) if len(rows) > limit else None
 
         return {"items": list(map(wire, rows[:limit])), "nextCursor": next_cursor}
