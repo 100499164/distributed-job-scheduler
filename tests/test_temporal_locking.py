@@ -9,19 +9,13 @@ from scheduler.control_plane.domain import Conflict
 from scheduler.control_plane.recovery import Recovery
 from scheduler.protocol.models import Heartbeat
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.fault,
-]
+pytestmark = [pytest.mark.integration, pytest.mark.fault]
 
 
 def test_completion_rechecks_time_after_waiting_for_job_lock(db):
     scheduler, jobs, job, [(worker, assignment)] = setup_job(db)
 
-    scheduler.start(
-        assignment["attemptId"],
-        worker,
-    )
+    scheduler.start(assignment["attemptId"], worker)
 
     db.run(
         lambda c: c.execute(
@@ -54,14 +48,7 @@ def test_completion_rechecks_time_after_waiting_for_job_lock(db):
                 (job["id"],),
             )
 
-            future = pool.submit(
-                scheduler.complete,
-                assignment["attemptId"],
-                completion(
-                    worker,
-                    assignment,
-                ),
-            )
+            future = pool.submit(scheduler.complete, assignment["attemptId"], completion(worker, assignment))
 
             assert waiting.wait(timeout=5)
 
@@ -89,10 +76,7 @@ def test_completion_rechecks_time_after_waiting_for_job_lock(db):
 def test_absolute_deadline_expires_despite_recent_process_heartbeat(db):
     scheduler, jobs, job, [(worker, assignment)] = setup_job(db)
 
-    scheduler.start(
-        assignment["attemptId"],
-        worker,
-    )
+    scheduler.start(assignment["attemptId"], worker)
 
     db.run(
         lambda c: c.execute(
@@ -113,10 +97,9 @@ def test_absolute_deadline_expires_despite_recent_process_heartbeat(db):
 
     # A healthy worker heartbeat cannot revive an attempt past its deadline.
     assert (
-        scheduler.heartbeat(
-            worker,
-            Heartbeat(activeAttemptIds=[assignment["attemptId"]]),
-        )["rejected"][0]["reason"]
+        scheduler.heartbeat(worker, Heartbeat(activeAttemptIds=[assignment["attemptId"]]))["rejected"][0][
+            "reason"
+        ]
         == "EXPIRED"
     )
 

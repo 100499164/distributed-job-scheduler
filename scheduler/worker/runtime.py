@@ -45,11 +45,7 @@ class Client:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
 
-    def post(
-        self,
-        path: str,
-        body: Mapping[str, object],
-    ) -> dict[str, Any] | None:
+    def post(self, path: str, body: Mapping[str, object]) -> dict[str, Any] | None:
         request = Request(
             self.base_url + path,
             data=json.dumps(body).encode(),
@@ -131,31 +127,22 @@ class Worker:
 
         self.settings: dict[str, int] | None = None
 
-        self.executor = ThreadPoolExecutor(
-            max_workers=capacity,
-            thread_name_prefix="workload",
-        )
+        self.executor = ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="workload")
 
         self.heartbeat_thread: threading.Thread | None = None
 
         self.metric_registry = CollectorRegistry()
 
         self.compute_seconds = Histogram(
-            "worker_calculation_seconds",
-            "Local calculation duration",
-            registry=self.metric_registry,
+            "worker_calculation_seconds", "Local calculation duration", registry=self.metric_registry
         )
 
         self.pending_results = Gauge(
-            "worker_results_pending",
-            "Completed results awaiting ACK",
-            registry=self.metric_registry,
+            "worker_results_pending", "Completed results awaiting ACK", registry=self.metric_registry
         )
 
         self.occupied_slots = Gauge(
-            "worker_slots_occupied",
-            "Local reserved slots",
-            registry=self.metric_registry,
+            "worker_slots_occupied", "Local reserved slots", registry=self.metric_registry
         )
 
         self.metrics_file = os.getenv("WORKER_METRICS_FILE")
@@ -167,11 +154,7 @@ class Worker:
             self.stop.set()
 
         elif isinstance(exc, RemoteError) and exc.status in (400, 404):
-            event(
-                "worker_protocol_error",
-                worker_id=self.id,
-                reason=exc.code,
-            )
+            event("worker_protocol_error", worker_id=self.id, reason=exc.code)
             self.stop.set()
 
     def _register(self) -> bool:
@@ -223,11 +206,7 @@ class Worker:
 
         try:
             assignment = self.client.post(
-                "/internal/v1/claims",
-                {
-                    "workerId": self.id,
-                    "claimRequestId": self.pending_claim,
-                },
+                "/internal/v1/claims", {"workerId": self.id, "claimRequestId": self.pending_claim}
             )
 
         except RemoteError as exc:
@@ -238,11 +217,7 @@ class Worker:
                 self.semaphore.release()
 
                 if exc.code == "CAPACITY_EXHAUSTED":
-                    event(
-                        "worker_capacity_reconciliation",
-                        worker_id=self.id,
-                        local_slots=len(self.slots),
-                    )
+                    event("worker_capacity_reconciliation", worker_id=self.id, local_slots=len(self.slots))
 
                 return False
 
@@ -262,12 +237,7 @@ class Worker:
             else:
                 self.slots[attempt_id] = Slot(cast(Assignment, assignment))
 
-                event(
-                    "worker_claim",
-                    worker_id=self.id,
-                    attempt_id=attempt_id,
-                    task_id=assignment["taskId"],
-                )
+                event("worker_claim", worker_id=self.id, attempt_id=attempt_id, task_id=assignment["taskId"])
 
         return True
 
@@ -305,10 +275,7 @@ class Worker:
 
         try:
             if slot.future is None:
-                self.client.post(
-                    f"/internal/v1/attempts/{attempt_id}/start",
-                    {"workerId": self.id},
-                )
+                self.client.post(f"/internal/v1/attempts/{attempt_id}/start", {"workerId": self.id})
 
                 # Start local execution only after the scheduler confirms the attempt.
                 slot.future = self.executor.submit(self._calculate, slot)
@@ -318,11 +285,7 @@ class Worker:
                     try:
                         result = slot.future.result()
 
-                        slot.completion = {
-                            "workerId": self.id,
-                            "outcome": "SUCCEEDED",
-                            "result": result,
-                        }
+                        slot.completion = {"workerId": self.id, "outcome": "SUCCEEDED", "result": result}
 
                     except Cancelled:
                         slot.invalid = True
@@ -339,19 +302,11 @@ class Worker:
                     except Exception as exc:
                         # Unexpected executor failures are reported remotely
                         # and logged locally with the traceback.
-                        exception_event(
-                            "execution_error",
-                            exc,
-                            worker_id=self.id,
-                            attempt_id=attempt_id,
-                        )
+                        exception_event("execution_error", exc, worker_id=self.id, attempt_id=attempt_id)
                         slot.completion = self._failure("EXECUTION_ERROR")
 
                 # Keep the completion until the scheduler acknowledges it.
-                self.client.post(
-                    f"/internal/v1/attempts/{attempt_id}/completion",
-                    slot.completion,
-                )
+                self.client.post(f"/internal/v1/attempts/{attempt_id}/completion", slot.completion)
 
                 self._release(attempt_id)
 
@@ -368,10 +323,7 @@ class Worker:
         return {
             "workerId": self.id,
             "outcome": "FAILED",
-            "error": {
-                "code": code,
-                "message": "Workload execution failed",
-            },
+            "error": {"code": code, "message": "Workload execution failed"},
         }
 
     def _release(self, attempt_id: str) -> None:
@@ -391,8 +343,7 @@ class Worker:
 
             try:
                 response = self.client.post(
-                    f"/internal/v1/workers/{self.id}/heartbeat",
-                    {"activeAttemptIds": active},
+                    f"/internal/v1/workers/{self.id}/heartbeat", {"activeAttemptIds": active}
                 )
 
                 assert response is not None
@@ -410,11 +361,7 @@ class Worker:
                 self._error(exc)
 
     def _start_heartbeats(self) -> None:
-        self.heartbeat_thread = threading.Thread(
-            target=self._heartbeats,
-            name="heartbeat",
-            daemon=True,
-        )
+        self.heartbeat_thread = threading.Thread(target=self._heartbeats, name="heartbeat", daemon=True)
         self.heartbeat_thread.start()
 
     def _write_metrics(self) -> None:
@@ -425,10 +372,7 @@ class Worker:
             self.occupied_slots.set(len(self.slots) + int(self.pending_claim is not None))
             self.pending_results.set(sum(slot.completion is not None for slot in self.slots.values()))
 
-        write_to_textfile(
-            self.metrics_file,
-            self.metric_registry,
-        )
+        write_to_textfile(self.metrics_file, self.metric_registry)
 
         self.last_metrics = time.monotonic()
 
@@ -437,11 +381,7 @@ class Worker:
             self.drain_started = time.monotonic()
             self.draining.set()
 
-            event(
-                "worker_draining",
-                worker_id=self.id,
-                timeout_seconds=self.drain_timeout,
-            )
+            event("worker_draining", worker_id=self.id, timeout_seconds=self.drain_timeout)
 
     def _drain_finished(self) -> bool:
         if not self.draining.is_set():
@@ -522,47 +462,27 @@ class Worker:
                 _, unfinished = wait(futures, timeout=5)
 
                 if unfinished:
-                    event(
-                        "uncooperative_workload",
-                        worker_id=self.id,
-                    )
+                    event("uncooperative_workload", worker_id=self.id)
 
                     # Python cannot stop a running thread, so force process exit.
                     # Persisted leases let the scheduler recover the unfinished attempt.
                     os._exit(2)
 
-            self.executor.shutdown(
-                wait=True,
-                cancel_futures=True,
-            )
+            self.executor.shutdown(wait=True, cancel_futures=True)
 
 
 def main() -> None:
     configure_logs("worker")
 
     worker = Worker(
-        os.environ.get(
-            "SCHEDULER_URL",
-            "http://127.0.0.1:8081",
-        ),
+        os.environ.get("SCHEDULER_URL", "http://127.0.0.1:8081"),
         int(os.environ.get("WORKER_CAPACITY", "1")),
         operations=configured_operations(os.environ.get("WORKER_OPERATIONS")),
-        drain_timeout=int(
-            os.environ.get(
-                "WORKER_DRAIN_TIMEOUT_SECONDS",
-                "30",
-            )
-        ),
+        drain_timeout=int(os.environ.get("WORKER_DRAIN_TIMEOUT_SECONDS", "30")),
     )
 
-    signal.signal(
-        signal.SIGINT,
-        lambda *_: worker.request_drain(),
-    )
-    signal.signal(
-        signal.SIGTERM,
-        lambda *_: worker.request_drain(),
-    )
+    signal.signal(signal.SIGINT, lambda *_: worker.request_drain())
+    signal.signal(signal.SIGTERM, lambda *_: worker.request_drain())
 
     worker.run()
 

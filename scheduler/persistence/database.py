@@ -22,10 +22,7 @@ MIGRATIONS = Path(__file__).with_name("migrations")
 
 def migrate(dsn: str) -> None:
     # Prevent two processes from applying migrations at the same time.
-    with psycopg.connect(
-        dsn,
-        connect_timeout=3,
-    ) as connection:
+    with psycopg.connect(dsn, connect_timeout=3) as connection:
         connection.execute("SELECT pg_advisory_xact_lock(730214001)")
 
         # Keep a checksum for every applied migration.
@@ -70,36 +67,23 @@ def migrate(dsn: str) -> None:
                 )
                 VALUES (%s,%s)
                 """,
-                (
-                    path.name,
-                    checksum,
-                ),
+                (path.name, checksum),
             )
 
 
 class Database:
-    def __init__(
-        self,
-        dsn: str,
-        max_size: int = 16,
-    ) -> None:
+    def __init__(self, dsn: str, max_size: int = 16) -> None:
         self.pool: ConnectionPool[Connection[Row]] = ConnectionPool(
             dsn,
             min_size=0,
             max_size=max_size,
             timeout=3,
-            kwargs={
-                "row_factory": dict_row,
-                "connect_timeout": 3,
-                "autocommit": True,
-            },
+            kwargs={"row_factory": dict_row, "connect_timeout": 3, "autocommit": True},
             open=True,
         )
 
     @contextmanager
-    def transaction(
-        self,
-    ) -> Iterator[Connection[Row]]:
+    def transaction(self) -> Iterator[Connection[Row]]:
         with self.pool.connection() as connection:
             with connection.transaction():
                 # READ COMMITTED is enough because row locks protect
@@ -114,10 +98,7 @@ class Database:
 
                 yield connection
 
-    def run(
-        self,
-        operation: Callable[[Connection[Row]], T],
-    ) -> T:
+    def run(self, operation: Callable[[Connection[Row]], T]) -> T:
         attempt = 0
 
         while True:
@@ -140,18 +121,10 @@ class Database:
                     raise
 
                 # Small jitter prevents concurrent retries from lining up again.
-                time.sleep(
-                    random.uniform(
-                        0.01,
-                        0.03,
-                    )
-                    * attempt
-                )
+                time.sleep(random.uniform(0.01, 0.03) * attempt)
 
     def ready(self) -> bool:
-        def check(
-            connection: Connection[Row],
-        ) -> bool:
+        def check(connection: Connection[Row]) -> bool:
             rows = connection.execute(
                 """
                 SELECT version,checksum
@@ -166,12 +139,7 @@ class Database:
                 return False
 
             # The service must be able to read and modify every core table.
-            for name in (
-                "jobs",
-                "tasks",
-                "workers",
-                "task_attempts",
-            ):
+            for name in ("jobs", "tasks", "workers", "task_attempts"):
                 row = connection.execute(
                     """
                     SELECT
@@ -180,11 +148,7 @@ class Database:
                         AND has_table_privilege(current_user,%s,'UPDATE')
                         AS permitted
                     """,
-                    (
-                        name,
-                        name,
-                        name,
-                    ),
+                    (name, name, name),
                 ).fetchone()
 
                 if row is None or not row["permitted"]:
@@ -198,9 +162,7 @@ class Database:
         self.pool.close()
 
 
-def required_row(
-    row: Row | None,
-) -> Row:
+def required_row(row: Row | None) -> Row:
     # Missing rows here indicate an internal invariant violation.
     if row is None:
         raise RuntimeError("Required database row missing")

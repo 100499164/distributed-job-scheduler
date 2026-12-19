@@ -50,15 +50,9 @@ def age_worker(db, worker):
 def test_recover_dead_worker_and_reject_old_result(db):
     scheduler, jobs, job, [(worker, assignment)] = setup_job(db)
 
-    scheduler.start(
-        assignment["attemptId"],
-        worker,
-    )
+    scheduler.start(assignment["attemptId"], worker)
 
-    age_worker(
-        db,
-        worker,
-    )
+    age_worker(db, worker)
 
     recovery = Recovery(scheduler)
     recovery.sweep()
@@ -73,103 +67,50 @@ def test_recover_dead_worker_and_reject_old_result(db):
 
     new_worker = register(scheduler)
 
-    new_assignment = scheduler.claim(
-        Claim(
-            workerId=new_worker,
-            claimRequestId=uuid4(),
-        )
-    )
+    new_assignment = scheduler.claim(Claim(workerId=new_worker, claimRequestId=uuid4()))
 
     assert new_assignment["attemptNumber"] == 2
 
-    scheduler.start(
-        new_assignment["attemptId"],
-        new_worker,
-    )
+    scheduler.start(new_assignment["attemptId"], new_worker)
 
     # The old attempt cannot complete after replacement has been assigned.
     with pytest.raises(Conflict):
-        scheduler.complete(
-            assignment["attemptId"],
-            completion(
-                worker,
-                assignment,
-            ),
-        )
+        scheduler.complete(assignment["attemptId"], completion(worker, assignment))
 
-    scheduler.complete(
-        new_assignment["attemptId"],
-        completion(
-            new_worker,
-            new_assignment,
-        ),
-    )
+    scheduler.complete(new_assignment["attemptId"], completion(new_worker, new_assignment))
 
     assert jobs.job(job["id"])["result"]["totalPrimeCount"] == 25
 
 
 def test_transient_retry_permanent_failure_and_no_fail_fast(db):
-    scheduler, jobs, job, pairs = setup_job(
-        db,
-        2,
-    )
+    scheduler, jobs, job, pairs = setup_job(db, 2)
 
     worker, assignment = pairs[0]
 
-    scheduler.start(
-        assignment["attemptId"],
-        worker,
-    )
+    scheduler.start(assignment["attemptId"], worker)
 
     failure = Completion(
-        workerId=worker,
-        outcome="FAILED",
-        error={
-            "code": "TRANSIENT_ERROR",
-            "message": "temporary",
-        },
+        workerId=worker, outcome="FAILED", error={"code": "TRANSIENT_ERROR", "message": "temporary"}
     )
 
-    scheduler.complete(
-        assignment["attemptId"],
-        failure,
-    )
+    scheduler.complete(assignment["attemptId"], failure)
 
     assert jobs.task(assignment["taskId"])["status"] == "RETRY_WAIT"
 
     eligible(db)
 
-    new_assignment = scheduler.claim(
-        Claim(
-            workerId=worker,
-            claimRequestId=uuid4(),
-        )
-    )
+    new_assignment = scheduler.claim(Claim(workerId=worker, claimRequestId=uuid4()))
 
-    scheduler.start(
-        new_assignment["attemptId"],
-        worker,
-    )
+    scheduler.start(new_assignment["attemptId"], worker)
 
     # Historical completion responses remain replayable.
-    assert (
-        scheduler.complete(
-            assignment["attemptId"],
-            failure,
-        )["status"]
-        == "FAILED"
-    )
+    assert scheduler.complete(assignment["attemptId"], failure)["status"] == "FAILED"
 
     # Permanent failures consume the task without scheduling another retry.
     scheduler.complete(
         new_assignment["attemptId"],
         Completion(
-            workerId=worker,
-            outcome="FAILED",
-            error={
-                "code": "INVALID_PAYLOAD",
-                "message": "permanent",
-            },
+            workerId=worker, outcome="FAILED", error={"code": "INVALID_PAYLOAD", "message": "permanent"}
         ),
     )
 
@@ -178,18 +119,9 @@ def test_transient_retry_permanent_failure_and_no_fail_fast(db):
 
     second_worker, second_assignment = pairs[1]
 
-    scheduler.start(
-        second_assignment["attemptId"],
-        second_worker,
-    )
+    scheduler.start(second_assignment["attemptId"], second_worker)
 
-    scheduler.complete(
-        second_assignment["attemptId"],
-        completion(
-            second_worker,
-            second_assignment,
-        ),
-    )
+    scheduler.complete(second_assignment["attemptId"], completion(second_worker, second_assignment))
 
     final = jobs.job(job["id"])
 
@@ -199,31 +131,14 @@ def test_transient_retry_permanent_failure_and_no_fail_fast(db):
 
 
 def test_assignment_loss_with_zero_retries(db):
-    scheduler = Scheduler(
-        db,
-        Settings(),
-    )
-    jobs = Jobs(
-        db,
-        Settings(),
-    )
+    scheduler = Scheduler(db, Settings())
+    jobs = Jobs(db, Settings())
 
-    job, _ = jobs.create(
-        request(
-            count=1,
-            maxRetries=0,
-        ),
-        "zero",
-    )
+    job, _ = jobs.create(request(count=1, maxRetries=0), "zero")
 
     worker = register(scheduler)
 
-    assignment = scheduler.claim(
-        Claim(
-            workerId=worker,
-            claimRequestId=uuid4(),
-        )
-    )
+    assignment = scheduler.claim(Claim(workerId=worker, claimRequestId=uuid4()))
 
     db.run(
         lambda c: c.execute(
@@ -250,16 +165,10 @@ def test_assignment_loss_with_zero_retries(db):
 
 
 def test_recovery_interrupted_is_resumable(db):
-    scheduler, jobs, job, pairs = setup_job(
-        db,
-        2,
-    )
+    scheduler, jobs, job, pairs = setup_job(db, 2)
 
     for worker, assignment in pairs:
-        age_worker(
-            db,
-            worker,
-        )
+        age_worker(db, worker)
 
     closures = 0
 
@@ -313,10 +222,7 @@ def test_recovery_interrupted_is_resumable(db):
 def test_heartbeat_competing_with_offline_cannot_resurrect(db):
     scheduler, jobs, job, [(worker, assignment)] = setup_job(db)
 
-    age_worker(
-        db,
-        worker,
-    )
+    age_worker(db, worker)
 
     barrier = Barrier(2)
 
@@ -324,10 +230,7 @@ def test_heartbeat_competing_with_offline_cannot_resurrect(db):
         barrier.wait(timeout=10)
 
         with pytest.raises(Conflict):
-            scheduler.heartbeat(
-                worker,
-                Heartbeat(activeAttemptIds=[]),
-            )
+            scheduler.heartbeat(worker, Heartbeat(activeAttemptIds=[]))
 
     def offline():
         barrier.wait(timeout=10)
@@ -336,10 +239,7 @@ def test_heartbeat_competing_with_offline_cannot_resurrect(db):
 
     # Heartbeat and recovery race over the same worker state.
     with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [
-            pool.submit(heartbeat),
-            pool.submit(offline),
-        ]
+        futures = [pool.submit(heartbeat), pool.submit(offline)]
 
         for future in futures:
             future.result(timeout=15)
@@ -351,15 +251,9 @@ def test_heartbeat_competing_with_offline_cannot_resurrect(db):
 def test_completion_against_expiration_has_one_closure(db):
     scheduler, jobs, job, [(worker, assignment)] = setup_job(db)
 
-    scheduler.start(
-        assignment["attemptId"],
-        worker,
-    )
+    scheduler.start(assignment["attemptId"], worker)
 
-    expire_lease(
-        db,
-        assignment["attemptId"],
-    )
+    expire_lease(db, assignment["attemptId"])
 
     barrier = Barrier(2)
 
@@ -367,13 +261,7 @@ def test_completion_against_expiration_has_one_closure(db):
         barrier.wait(timeout=10)
 
         with pytest.raises(Conflict):
-            scheduler.complete(
-                assignment["attemptId"],
-                completion(
-                    worker,
-                    assignment,
-                ),
-            )
+            scheduler.complete(assignment["attemptId"], completion(worker, assignment))
 
     def expire():
         barrier.wait(timeout=10)
@@ -382,10 +270,7 @@ def test_completion_against_expiration_has_one_closure(db):
 
     # Completion and expiration race, but only one closure may win.
     with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [
-            pool.submit(finish),
-            pool.submit(expire),
-        ]
+        futures = [pool.submit(finish), pool.submit(expire)]
 
         for future in futures:
             future.result(timeout=15)

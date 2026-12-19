@@ -14,36 +14,18 @@ from scheduler.protocol.models import Claim, Register
 pytestmark = pytest.mark.integration
 
 
-def register(
-    scheduler,
-    capacity=1,
-):
+def register(scheduler, capacity=1):
     worker = uuid4()
 
-    scheduler.register(
-        Register(
-            workerId=worker,
-            hostname="test",
-            capacity=capacity,
-            version="1",
-        )
-    )
+    scheduler.register(Register(workerId=worker, hostname="test", capacity=capacity, version="1"))
 
     return worker
 
 
 def test_registration_idempotent_immutable_and_expired(db):
-    scheduler = Scheduler(
-        db,
-        Settings(),
-    )
+    scheduler = Scheduler(db, Settings())
 
-    req = Register(
-        workerId=uuid4(),
-        hostname="test",
-        capacity=1,
-        version="1",
-    )
+    req = Register(workerId=uuid4(), hostname="test", capacity=1, version="1")
 
     # Repeating the same registration is idempotent.
     assert scheduler.register(req) == scheduler.register(req)
@@ -71,28 +53,16 @@ def test_registration_idempotent_immutable_and_expired(db):
 
 
 def test_many_workers_and_repeated_claim(db):
-    Jobs(
-        db,
-        Settings(),
-    ).create(
-        request(count=8),
-        "job",
-    )
+    Jobs(db, Settings()).create(request(count=8), "job")
 
-    scheduler = Scheduler(
-        db,
-        Settings(),
-    )
+    scheduler = Scheduler(db, Settings())
 
     workers = [register(scheduler) for _ in range(8)]
 
     barrier = Barrier(8)
 
     def claim(worker):
-        req = Claim(
-            workerId=worker,
-            claimRequestId=uuid4(),
-        )
+        req = Claim(workerId=worker, claimRequestId=uuid4())
 
         # Make all workers race for work at the same time.
         barrier.wait(timeout=10)
@@ -105,12 +75,7 @@ def test_many_workers_and_repeated_claim(db):
         return first
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        assigned = list(
-            pool.map(
-                claim,
-                workers,
-            )
-        )
+        assigned = list(pool.map(claim, workers))
 
     # Every worker must receive a different task.
     assert len({result["taskId"] for result in assigned}) == 8
@@ -129,18 +94,9 @@ def test_many_workers_and_repeated_claim(db):
 
 
 def test_two_claims_compete_for_one_slot(db):
-    Jobs(
-        db,
-        Settings(),
-    ).create(
-        request(count=2),
-        "job",
-    )
+    Jobs(db, Settings()).create(request(count=2), "job")
 
-    scheduler = Scheduler(
-        db,
-        Settings(),
-    )
+    scheduler = Scheduler(db, Settings())
 
     worker = register(scheduler)
     barrier = Barrier(2)
@@ -149,23 +105,13 @@ def test_two_claims_compete_for_one_slot(db):
         barrier.wait(timeout=10)
 
         try:
-            return scheduler.claim(
-                Claim(
-                    workerId=worker,
-                    claimRequestId=uuid4(),
-                )
-            )
+            return scheduler.claim(Claim(workerId=worker, claimRequestId=uuid4()))
 
         except Conflict as exc:
             return exc.code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(
-            pool.map(
-                claim,
-                range(2),
-            )
-        )
+        results = list(pool.map(claim, range(2)))
 
     # A capacity-one worker can only hold one concurrent assignment.
     assert sum(isinstance(result, dict) for result in results) == 1
@@ -174,28 +120,16 @@ def test_two_claims_compete_for_one_slot(db):
 
 
 def test_empty_claim_not_sticky_and_rollback(db):
-    scheduler = Scheduler(
-        db,
-        Settings(),
-    )
+    scheduler = Scheduler(db, Settings())
 
     worker = register(scheduler)
 
-    req = Claim(
-        workerId=worker,
-        claimRequestId=uuid4(),
-    )
+    req = Claim(workerId=worker, claimRequestId=uuid4())
 
     # An empty claim must not reserve the request ID permanently.
     assert scheduler.claim(req) is None
 
-    Jobs(
-        db,
-        Settings(),
-    ).create(
-        request(count=1),
-        "job",
-    )
+    Jobs(db, Settings()).create(request(count=1), "job")
 
     def hook(name, c):
         if name == "claim_before_commit":

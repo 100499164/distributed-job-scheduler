@@ -27,23 +27,15 @@ def wire(row: Row) -> Row:
     return {camel(k): v for k, v in row.items()}
 
 
-def encode_cursor(
-    kind: str,
-    values: Sequence[object],
-) -> str:
+def encode_cursor(kind: str, values: Sequence[object]) -> str:
     # Include the cursor kind so it cannot be reused by another endpoint.
     return base64.urlsafe_b64encode(
-        json.dumps(
-            [kind, *map(str, values)],
-            separators=(",", ":"),
-        ).encode()
+        json.dumps([kind, *map(str, values)], separators=(",", ":")).encode()
     ).decode()
 
 
 def decode_cursor(
-    cursor: str | None,
-    kind: str,
-    types: Sequence[Callable[[str], datetime | UUID | int]],
+    cursor: str | None, kind: str, types: Sequence[Callable[[str], datetime | UUID | int]]
 ) -> tuple[datetime | UUID | int, ...] | None:
     if not cursor:
         return None
@@ -53,13 +45,7 @@ def decode_cursor(
         if len(cursor) > 1024:
             raise ValueError()
 
-        value = json.loads(
-            base64.b64decode(
-                cursor,
-                altchars=b"-_",
-                validate=True,
-            )
-        )
+        value = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
 
         # The cursor must belong to this query and contain the expected values.
         if value[0] != kind or len(value) != len(types) + 1:
@@ -67,17 +53,8 @@ def decode_cursor(
 
         return tuple(convert(item) for convert, item in zip(types, value[1:]))
 
-    except (
-        ValueError,
-        TypeError,
-        IndexError,
-        KeyError,
-    ):
-        raise Conflict(
-            "INVALID_CURSOR",
-            "Invalid pagination cursor",
-            400,
-        ) from None
+    except (ValueError, TypeError, IndexError, KeyError):
+        raise Conflict("INVALID_CURSOR", "Invalid pagination cursor", 400) from None
 
 
 # Job view including the reduced result once the job is complete.
@@ -139,34 +116,17 @@ LEFT JOIN task_attempts a
 
 
 class Jobs:
-    def __init__(
-        self,
-        db: Database,
-        settings: Settings,
-        hook: Hook = lambda name, connection: None,
-    ) -> None:
+    def __init__(self, db: Database, settings: Settings, hook: Hook = lambda name, connection: None) -> None:
         self.db = db
         self.settings = settings
         self.hook = hook
 
-    def create(
-        self,
-        request: CreateJob,
-        key: str | None,
-    ) -> tuple[Row, bool]:
+    def create(self, request: CreateJob, key: str | None) -> tuple[Row, bool]:
         if not key or not key.strip() or len(key.encode()) > 1024:
-            raise Conflict(
-                "INVALID_IDEMPOTENCY_KEY",
-                "Idempotency-Key is required (up to 1024 bytes)",
-                400,
-            )
+            raise Conflict("INVALID_IDEMPOTENCY_KEY", "Idempotency-Key is required (up to 1024 bytes)", 400)
 
         if request.task_count > self.settings.max_tasks:
-            raise Conflict(
-                "TASK_LIMIT",
-                "Too many tasks",
-                400,
-            )
+            raise Conflict("TASK_LIMIT", "Too many tasks", 400)
 
         # Use the configured default when the client does not set a retry budget.
         retries = (
@@ -174,10 +134,7 @@ class Jobs:
         )
 
         # Normalize the request before hashing it for idempotency checks.
-        normalized = request.model_dump(
-            by_alias=True,
-            mode="json",
-        )
+        normalized = request.model_dump(by_alias=True, mode="json")
 
         normalized["maxRetries"] = retries
 
@@ -188,16 +145,10 @@ class Jobs:
 
         # Split the job into task payloads before entering the transaction.
         rows = [
-            (uuid4(), index, payload)
-            for index, payload in partitions(
-                request.payload,
-                request.task_count,
-            )
+            (uuid4(), index, payload) for index, payload in partitions(request.payload, request.task_count)
         ]
 
-        def transaction(
-            c: Connection[Row],
-        ) -> tuple[Row, bool]:
+        def transaction(c: Connection[Row]) -> tuple[Row, bool]:
             # PostgreSQL arbitrates concurrent requests using the same key.
             inserted = c.execute(
                 """
@@ -242,10 +193,7 @@ class Jobs:
 
                 # Same key is only valid when the request itself is identical.
                 if existing["request_hash"] != digest:
-                    raise Conflict(
-                        "IDEMPOTENCY_CONFLICT",
-                        "Key already used with different content",
-                    )
+                    raise Conflict("IDEMPOTENCY_CONFLICT", "Key already used with different content")
 
                 return self._created(existing), False
 
@@ -263,22 +211,10 @@ class Jobs:
                     )
                     VALUES (%s, %s, %s, 'QUEUED', %s, %s)
                     """,
-                    [
-                        (
-                            task_id,
-                            job_id,
-                            index,
-                            Jsonb(payload),
-                            retries,
-                        )
-                        for task_id, index, payload in rows
-                    ],
+                    [(task_id, job_id, index, Jsonb(payload), retries) for task_id, index, payload in rows],
                 )
 
-            self.hook(
-                "create_before_commit",
-                c,
-            )
+            self.hook("create_before_commit", c)
 
             return {
                 "id": job_id,
@@ -292,84 +228,30 @@ class Jobs:
 
     @staticmethod
     def _created(row: Row) -> Row:
-        return wire(
-            {
-                k: row[k]
-                for k in (
-                    "id",
-                    "status",
-                    "task_count",
-                    "completed_tasks",
-                    "failed_tasks",
-                )
-            }
-        )
+        return wire({k: row[k] for k in ("id", "status", "task_count", "completed_tasks", "failed_tasks")})
 
-    def job(
-        self,
-        job_id: UUID,
-    ) -> Row:
-        return self._one(
-            JOB_SELECT + " WHERE j.id=%s",
-            (job_id,),
-        )
+    def job(self, job_id: UUID) -> Row:
+        return self._one(JOB_SELECT + " WHERE j.id=%s", (job_id,))
 
-    def task(
-        self,
-        task_id: UUID,
-    ) -> Row:
-        return self._one(
-            TASK_SELECT + " WHERE t.id=%s",
-            (task_id,),
-        )
+    def task(self, task_id: UUID) -> Row:
+        return self._one(TASK_SELECT + " WHERE t.id=%s", (task_id,))
 
-    def worker(
-        self,
-        worker_id: UUID,
-    ) -> Row:
-        return self._one(
-            WORKER_SELECT + " WHERE w.id=%s GROUP BY w.id",
-            (worker_id,),
-        )
+    def worker(self, worker_id: UUID) -> Row:
+        return self._one(WORKER_SELECT + " WHERE w.id=%s GROUP BY w.id", (worker_id,))
 
-    def _one(
-        self,
-        query: str,
-        params: Sequence[object],
-    ) -> Row:
-        row = self.db.run(
-            lambda c: c.execute(
-                query,
-                params,
-            ).fetchone()
-        )
+    def _one(self, query: str, params: Sequence[object]) -> Row:
+        row = self.db.run(lambda c: c.execute(query, params).fetchone())
 
         if row is None:
-            raise Conflict(
-                "NOT_FOUND",
-                "Identity not found",
-                404,
-            )
+            raise Conflict("NOT_FOUND", "Identity not found", 404)
 
         return wire(row)
 
-    def list_jobs(
-        self,
-        limit: int,
-        cursor: str | None = None,
-        status: str | None = None,
-    ) -> Row:
+    def list_jobs(self, limit: int, cursor: str | None = None, status: str | None = None) -> Row:
         # Include the filter in the cursor kind so cursors stay query-specific.
         kind = "jobs:" + (status or "all")
 
-        after = decode_cursor(
-            cursor,
-            kind,
-            (
-                datetime.fromisoformat,
-                UUID,
-            ),
-        )
+        after = decode_cursor(cursor, kind, (datetime.fromisoformat, UUID))
 
         # Build filters separately so status and pagination can be combined.
         conditions: list[str] = []
@@ -382,11 +264,7 @@ class Jobs:
         if after:
             # Cursor timestamps must be timezone-aware to keep ordering clear.
             if not isinstance(after[0], datetime) or after[0].tzinfo is None:
-                raise Conflict(
-                    "INVALID_CURSOR",
-                    "Cursor time requires timezone",
-                    400,
-                )
+                raise Conflict("INVALID_CURSOR", "Cursor time requires timezone", 400)
 
             conditions.append("(j.created_at,j.id)>(%s,%s)")
 
@@ -399,31 +277,16 @@ class Jobs:
             (*params, limit + 1),
             limit,
             kind,
-            (
-                "created_at",
-                "id",
-            ),
+            ("created_at", "id"),
         )
 
-    def list_tasks(
-        self,
-        job_id: UUID,
-        limit: int,
-        cursor: str | None = None,
-    ) -> Row:
+    def list_tasks(self, job_id: UUID, limit: int, cursor: str | None = None) -> Row:
         # This also verifies that the job exists.
         self.job(job_id)
 
         kind = "tasks:" + str(job_id)
 
-        after = decode_cursor(
-            cursor,
-            kind,
-            (
-                int,
-                UUID,
-            ),
-        )
+        after = decode_cursor(cursor, kind, (int, UUID))
 
         query = TASK_SELECT + " WHERE t.job_id=%s"
 
@@ -438,16 +301,10 @@ class Jobs:
             (*params, limit + 1),
             limit,
             kind,
-            (
-                "partition_index",
-                "id",
-            ),
+            ("partition_index", "id"),
         )
 
-    def attempts(
-        self,
-        task_id: UUID,
-    ) -> Row:
+    def attempts(self, task_id: UUID) -> Row:
         # This also verifies that the task exists.
         self.task(task_id)
 
@@ -478,65 +335,24 @@ class Jobs:
             ).fetchall()
         )
 
-        return {
-            "items": list(map(wire, rows)),
-            "nextCursor": None,
-        }
+        return {"items": list(map(wire, rows)), "nextCursor": None}
 
-    def list_workers(
-        self,
-        limit: int,
-        cursor: str | None = None,
-    ) -> Row:
-        after = decode_cursor(
-            cursor,
-            "workers",
-            (UUID,),
-        )
+    def list_workers(self, limit: int, cursor: str | None = None) -> Row:
+        after = decode_cursor(cursor, "workers", (UUID,))
 
         return self._page(
             WORKER_SELECT + (" WHERE w.id>%s" if after else "") + " GROUP BY w.id ORDER BY w.id LIMIT %s",
-            (
-                *(after or ()),
-                limit + 1,
-            ),
+            (*(after or ()), limit + 1),
             limit,
             "workers",
             ("id",),
         )
 
-    def _page(
-        self,
-        query: str,
-        params: Sequence[object],
-        limit: int,
-        kind: str,
-        keys: Sequence[str],
-    ) -> Row:
+    def _page(self, query: str, params: Sequence[object], limit: int, kind: str, keys: Sequence[str]) -> Row:
         # Fetch one extra row to know whether another page exists.
-        rows = self.db.run(
-            lambda c: c.execute(
-                query,
-                params,
-            ).fetchall()
-        )
+        rows = self.db.run(lambda c: c.execute(query, params).fetchall())
 
         # The cursor points to the last row actually returned to the client.
-        next_cursor = (
-            encode_cursor(
-                kind,
-                [rows[limit - 1][k] for k in keys],
-            )
-            if len(rows) > limit
-            else None
-        )
+        next_cursor = encode_cursor(kind, [rows[limit - 1][k] for k in keys]) if len(rows) > limit else None
 
-        return {
-            "items": list(
-                map(
-                    wire,
-                    rows[:limit],
-                )
-            ),
-            "nextCursor": next_cursor,
-        }
+        return {"items": list(map(wire, rows[:limit])), "nextCursor": next_cursor}

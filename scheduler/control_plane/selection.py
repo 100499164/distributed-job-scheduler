@@ -49,25 +49,16 @@ FOR UPDATE SKIP LOCKED
 """
 
 
-def select_task(
-    connection: Connection[Row],
-    supported_operations: list[str],
-) -> Row | None:
+def select_task(connection: Connection[Row], supported_operations: list[str]) -> Row | None:
     """Pick an available task from the least recently served compatible job."""
 
     # Jobs that have never been served are considered first.
-    jobs = connection.execute(
-        ELIGIBLE_JOBS,
-        (supported_operations,),
-    ).fetchall()
+    jobs = connection.execute(ELIGIBLE_JOBS, (supported_operations,)).fetchall()
 
     for job in jobs:
         # Another scheduler may already hold the first task, so try the next job
         # if SKIP LOCKED leaves this one with nothing available.
-        task = connection.execute(
-            ELIGIBLE_TASK,
-            (job["id"],),
-        ).fetchone()
+        task = connection.execute(ELIGIBLE_TASK, (job["id"],)).fetchone()
 
         if task is not None:
             return task

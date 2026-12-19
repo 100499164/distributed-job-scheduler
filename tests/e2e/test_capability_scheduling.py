@@ -16,32 +16,17 @@ def create(api, operation="RANGE_SUM", count=2):
     payload = (
         {"operation": operation, "samples": 10000, "seed": 10}
         if operation == "MONTE_CARLO_PI"
-        else {
-            "operation": operation,
-            "fromInclusive": 2,
-            "toExclusive": 100000,
-        }
+        else {"operation": operation, "fromInclusive": 2, "toExclusive": 100000}
     )
 
     return call(
-        api,
-        "/v1/jobs",
-        {
-            "name": "capability-e2e",
-            "taskCount": count,
-            "payload": payload,
-        },
-        str(uuid4()),
+        api, "/v1/jobs", {"name": "capability-e2e", "taskCount": count, "payload": payload}, str(uuid4())
     )
 
 
 @pytest.mark.parametrize("cluster", [FAST], indirect=True)
 def test_specialized_workers_over_http_and_late_compatible_worker(cluster, db):
-    cluster.spawn(
-        "prime",
-        ["-m", "scheduler.worker.runtime"],
-        {"WORKER_OPERATIONS": "PRIME_COUNT"},
-    )
+    cluster.spawn("prime", ["-m", "scheduler.worker.runtime"], {"WORKER_OPERATIONS": "PRIME_COUNT"})
 
     eventually(lambda: db.run(lambda c: c.execute("SELECT count(*) AS n FROM workers").fetchone())["n"] == 1)
 
@@ -49,35 +34,13 @@ def test_specialized_workers_over_http_and_late_compatible_worker(cluster, db):
 
     # The prime worker can still process compatible work while PI waits.
     prime = create(cluster.api_url, "PRIME_COUNT")
-    eventually(
-        lambda: call(
-            cluster.api_url,
-            "/v1/jobs/" + prime["id"],
-        )["status"]
-        == "COMPLETED"
-    )
+    eventually(lambda: call(cluster.api_url, "/v1/jobs/" + prime["id"])["status"] == "COMPLETED")
 
-    assert (
-        call(
-            cluster.api_url,
-            "/v1/jobs/" + pi["id"],
-        )["status"]
-        == "QUEUED"
-    )
+    assert call(cluster.api_url, "/v1/jobs/" + pi["id"])["status"] == "QUEUED"
 
-    cluster.spawn(
-        "pi",
-        ["-m", "scheduler.worker.runtime"],
-        {"WORKER_OPERATIONS": "MONTE_CARLO_PI"},
-    )
+    cluster.spawn("pi", ["-m", "scheduler.worker.runtime"], {"WORKER_OPERATIONS": "MONTE_CARLO_PI"})
 
-    eventually(
-        lambda: call(
-            cluster.api_url,
-            "/v1/jobs/" + pi["id"],
-        )["status"]
-        == "COMPLETED"
-    )
+    eventually(lambda: call(cluster.api_url, "/v1/jobs/" + pi["id"])["status"] == "COMPLETED")
 
 
 class ControlledWorker(Worker):
@@ -133,27 +96,13 @@ def test_draining_renews_leases_resolves_lost_ack_and_stops_claiming(cluster, db
         thread.join(timeout=10)
         assert not thread.is_alive()
 
-        assert (
-            len(
-                call(
-                    cluster.api_url,
-                    f"/v1/jobs/{job['id']}/tasks",
-                )["items"]
-            )
-            == 2
-        )
+        assert len(call(cluster.api_url, f"/v1/jobs/{job['id']}/tasks")["items"]) == 2
 
         assert db.run(lambda c: c.execute("SELECT count(*) AS n FROM task_attempts").fetchone())["n"] == 1
 
         if not timeout:
             assert worker.client.dropped
-            assert (
-                call(
-                    cluster.api_url,
-                    "/v1/jobs/" + job["id"],
-                )["completedTasks"]
-                == 1
-            )
+            assert call(cluster.api_url, "/v1/jobs/" + job["id"])["completedTasks"] == 1
         else:
             eventually(
                 lambda: db.run(lambda c: c.execute("SELECT status FROM task_attempts").fetchone())["status"]
@@ -174,11 +123,7 @@ def test_sigterm_drains_real_process_without_claiming_more(cluster, db):
         {
             "name": "signal-drain",
             "taskCount": 100,
-            "payload": {
-                "operation": "PRIME_COUNT",
-                "fromInclusive": 2,
-                "toExclusive": 5000000,
-            },
+            "payload": {"operation": "PRIME_COUNT", "fromInclusive": 2, "toExclusive": 5000000},
         },
         str(uuid4()),
     )
@@ -201,10 +146,7 @@ def test_sigterm_drains_real_process_without_claiming_more(cluster, db):
     worker.terminate()
     assert worker.wait(timeout=10) == 0
 
-    tasks = call(
-        cluster.api_url,
-        f"/v1/jobs/{job['id']}/tasks?limit=200",
-    )["items"]
+    tasks = call(cluster.api_url, f"/v1/jobs/{job['id']}/tasks?limit=200")["items"]
 
     # SIGTERM drains current work without claiming the rest of the queue.
     assert any(task["status"] == "COMPLETED" for task in tasks)

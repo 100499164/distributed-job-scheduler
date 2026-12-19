@@ -8,20 +8,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def docker(*args):
-    return subprocess.check_output(
-        ["docker", "compose", *args],
-        text=True,
-        cwd=ROOT,
-    )
+    return subprocess.check_output(["docker", "compose", *args], text=True, cwd=ROOT)
 
 
 def kill_registered_worker(worker_id, compose=docker, service="worker"):
     for container in compose("ps", "-q", service).split():
-        logs = subprocess.check_output(
-            ["docker", "logs", container],
-            text=True,
-            stderr=subprocess.STDOUT,
-        )
+        logs = subprocess.check_output(["docker", "logs", container], text=True, stderr=subprocess.STDOUT)
 
         for line in logs.splitlines():
             try:
@@ -30,14 +22,8 @@ def kill_registered_worker(worker_id, compose=docker, service="worker"):
                 continue
 
             if event.get("event") == "worker_registered" and event.get("worker_id") == worker_id:
-                print(
-                    f"Killing worker {worker_id} ({container})",
-                    flush=True,
-                )
-                subprocess.run(
-                    ["docker", "kill", container],
-                    check=True,
-                )
+                print(f"Killing worker {worker_id} ({container})", flush=True)
+                subprocess.run(["docker", "kill", container], check=True)
                 return container
 
     raise RuntimeError("Could not map the selected worker identity to a container")

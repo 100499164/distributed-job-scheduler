@@ -5,19 +5,11 @@ import os
 import traceback
 from datetime import datetime, timezone
 
-from prometheus_client import (
-    CollectorRegistry,
-    Counter,
-    Gauge,
-    Histogram,
-)
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from scheduler.persistence.database import Database
 
-request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "request_id",
-    default=None,
-)
+request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_id", default=None)
 
 logger = logging.getLogger("scheduler")
 
@@ -34,12 +26,7 @@ def configure_logs(component: str) -> None:
     os.environ["LOG_COMPONENT"] = component
 
 
-def event(
-    name: str,
-    *,
-    level: int = logging.INFO,
-    **fields: object,
-) -> None:
+def event(name: str, *, level: int = logging.INFO, **fields: object) -> None:
     # Emit structured JSON so logs can be searched and correlated consistently.
     logger.log(
         level,
@@ -57,11 +44,7 @@ def event(
     )
 
 
-def exception_event(
-    name: str,
-    exc: Exception,
-    **fields: object,
-) -> None:
+def exception_event(name: str, exc: Exception, **fields: object) -> None:
     """Log the full exception without exposing it in API responses."""
     event(
         name,
@@ -91,68 +74,33 @@ class Metrics:
         )
 
         self.latency = Histogram(
-            "scheduler_http_seconds",
-            "HTTP request duration",
-            ["route", "method"],
-            registry=self.registry,
+            "scheduler_http_seconds", "HTTP request duration", ["route", "method"], registry=self.registry
         )
 
         self.expirations = Counter(
-            "scheduler_expirations_total",
-            "Expired attempts",
-            ["reason"],
-            registry=self.registry,
+            "scheduler_expirations_total", "Expired attempts", ["reason"], registry=self.registry
         )
 
-        self.retries = Counter(
-            "scheduler_retries_total",
-            "Scheduled retries",
-            registry=self.registry,
-        )
+        self.retries = Counter("scheduler_retries_total", "Scheduled retries", registry=self.registry)
 
-        self.db_errors = Counter(
-            "scheduler_database_errors_total",
-            "Database errors",
-            registry=self.registry,
-        )
+        self.db_errors = Counter("scheduler_database_errors_total", "Database errors", registry=self.registry)
 
         self.sweep = Histogram(
-            "scheduler_recovery_seconds",
-            "Recovery sweep duration",
-            registry=self.registry,
+            "scheduler_recovery_seconds", "Recovery sweep duration", registry=self.registry
         )
 
-        self.tasks = Gauge(
-            "scheduler_tasks",
-            "Persisted tasks",
-            ["state"],
-            registry=self.registry,
-        )
+        self.tasks = Gauge("scheduler_tasks", "Persisted tasks", ["state"], registry=self.registry)
 
-        self.workers = Gauge(
-            "scheduler_workers_online",
-            "Persisted online workers",
-            registry=self.registry,
-        )
+        self.workers = Gauge("scheduler_workers_online", "Persisted online workers", registry=self.registry)
 
-        self.slots = Gauge(
-            "scheduler_slots",
-            "Worker slots",
-            ["kind"],
-            registry=self.registry,
-        )
+        self.slots = Gauge("scheduler_slots", "Worker slots", ["kind"], registry=self.registry)
 
         self.oldest = Gauge(
-            "scheduler_oldest_eligible_seconds",
-            "Oldest eligible task age",
-            registry=self.registry,
+            "scheduler_oldest_eligible_seconds", "Oldest eligible task age", registry=self.registry
         )
 
         self.pool = Gauge(
-            "scheduler_database_connections",
-            "Connection pool",
-            ["kind"],
-            registry=self.registry,
+            "scheduler_database_connections", "Connection pool", ["kind"], registry=self.registry
         )
 
     def refresh(self, db: Database) -> None:
@@ -205,14 +153,7 @@ class Metrics:
 
         counts = {row["status"]: row["n"] for row in tasks}
 
-        for state in (
-            "QUEUED",
-            "ASSIGNED",
-            "RUNNING",
-            "RETRY_WAIT",
-            "COMPLETED",
-            "FAILED",
-        ):
+        for state in ("QUEUED", "ASSIGNED", "RUNNING", "RETRY_WAIT", "COMPLETED", "FAILED"):
             self.tasks.labels(state).set(counts.get(state, 0))
 
         self.workers.set(workers["n"])
@@ -224,9 +165,5 @@ class Metrics:
         self.oldest.set(float(age))
 
         # Export the most useful connection-pool pressure indicators.
-        for key in (
-            "pool_size",
-            "pool_available",
-            "requests_waiting",
-        ):
+        for key in ("pool_size", "pool_available", "requests_waiting"):
             self.pool.labels(key).set(db.pool.get_stats().get(key, 0))

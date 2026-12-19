@@ -18,27 +18,14 @@ def setup_job(db, count=1):
     scheduler = Scheduler(db, Settings())
     jobs = Jobs(db, Settings())
 
-    job, _ = jobs.create(
-        request(count),
-        "job",
-    )
+    job, _ = jobs.create(request(count), "job")
 
     assigned = []
 
     for _ in range(count):
         worker = register(scheduler)
 
-        assigned.append(
-            (
-                worker,
-                scheduler.claim(
-                    Claim(
-                        workerId=worker,
-                        claimRequestId=uuid4(),
-                    )
-                ),
-            )
-        )
+        assigned.append((worker, scheduler.claim(Claim(workerId=worker, claimRequestId=uuid4()))))
 
     return scheduler, jobs, job, assigned
 
@@ -49,12 +36,7 @@ def completion(worker, assignment):
     return Completion(
         workerId=worker,
         outcome="SUCCEEDED",
-        result={
-            "primeCount": prime_count(
-                payload["fromInclusive"],
-                payload["toExclusive"],
-            )
-        },
+        result={"primeCount": prime_count(payload["fromInclusive"], payload["toExclusive"])},
     )
 
 
@@ -65,11 +47,7 @@ def test_prime_known_and_cooperative():
 
     # Long-running calculations must cooperate with cancellation.
     with pytest.raises(Cancelled):
-        prime_count(
-            2,
-            10000,
-            lambda: True,
-        )
+        prime_count(2, 10000, lambda: True)
 
 
 @pytest.mark.integration
@@ -79,29 +57,14 @@ def test_start_and_completion_idempotence_even_after_offline(db):
 
     # Completion is invalid until the assigned attempt has started.
     with pytest.raises(Conflict):
-        scheduler.complete(
-            attempt_id,
-            completion(worker, assignment),
-        )
+        scheduler.complete(attempt_id, completion(worker, assignment))
 
-    first = scheduler.start(
-        attempt_id,
-        worker,
-    )
+    first = scheduler.start(attempt_id, worker)
 
     # Starting the same attempt again is idempotent.
-    assert (
-        scheduler.start(
-            attempt_id,
-            worker,
-        )
-        == first
-    )
+    assert scheduler.start(attempt_id, worker) == first
 
-    result = scheduler.complete(
-        attempt_id,
-        completion(worker, assignment),
-    )
+    result = scheduler.complete(attempt_id, completion(worker, assignment))
 
     db.run(
         lambda c: c.execute(
@@ -115,23 +78,12 @@ def test_start_and_completion_idempotence_even_after_offline(db):
     )
 
     # An already accepted completion remains replayable even if the worker goes offline.
-    assert (
-        scheduler.complete(
-            attempt_id,
-            completion(worker, assignment),
-        )
-        == result
-    )
+    assert scheduler.complete(attempt_id, completion(worker, assignment)) == result
 
     # Replaying the attempt with a different result is a conflict.
     with pytest.raises(Conflict):
         scheduler.complete(
-            attempt_id,
-            Completion(
-                workerId=worker,
-                outcome="SUCCEEDED",
-                result={"primeCount": 0},
-            ),
+            attempt_id, Completion(workerId=worker, outcome="SUCCEEDED", result={"primeCount": 0})
         )
 
     state = jobs.job(job["id"])
@@ -143,18 +95,12 @@ def test_start_and_completion_idempotence_even_after_offline(db):
 
 @pytest.mark.integration
 def test_last_completions_concurrent(db):
-    scheduler, jobs, job, assignments = setup_job(
-        db,
-        2,
-    )
+    scheduler, jobs, job, assignments = setup_job(db, 2)
 
     barrier = Barrier(2)
 
     for worker, assignment in assignments:
-        scheduler.start(
-            assignment["attemptId"],
-            worker,
-        )
+        scheduler.start(assignment["attemptId"], worker)
 
     def finish(item):
         worker, assignment = item
@@ -162,21 +108,10 @@ def test_last_completions_concurrent(db):
         # Make both final completions race for the same job update.
         barrier.wait(timeout=10)
 
-        return scheduler.complete(
-            assignment["attemptId"],
-            completion(
-                worker,
-                assignment,
-            ),
-        )
+        return scheduler.complete(assignment["attemptId"], completion(worker, assignment))
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        list(
-            pool.map(
-                finish,
-                assignments,
-            )
-        )
+        list(pool.map(finish, assignments))
 
     assert jobs.job(job["id"])["result"] == {"totalPrimeCount": 25}
 
@@ -188,20 +123,11 @@ def test_lost_completion_ack_and_wrong_owner(db):
     scheduler, jobs, job, [(worker, assignment)] = setup_job(db)
     attempt_id = assignment["attemptId"]
 
-    scheduler.start(
-        attempt_id,
-        worker,
-    )
+    scheduler.start(attempt_id, worker)
 
     # Only the worker that owns the attempt may complete it.
     with pytest.raises(Conflict):
-        scheduler.complete(
-            attempt_id,
-            completion(
-                uuid4(),
-                assignment,
-            ),
-        )
+        scheduler.complete(attempt_id, completion(uuid4(), assignment))
 
     def drop(name, c):
         if name == "completion_after_commit":
@@ -211,26 +137,11 @@ def test_lost_completion_ack_and_wrong_owner(db):
 
     # Simulate the DB commit succeeding while the client loses the ACK.
     with pytest.raises(ConnectionError):
-        scheduler.complete(
-            attempt_id,
-            completion(
-                worker,
-                assignment,
-            ),
-        )
+        scheduler.complete(attempt_id, completion(worker, assignment))
 
     scheduler.hook = lambda *args: None
 
     # Retrying the same completion must recover the committed result.
-    assert (
-        scheduler.complete(
-            attempt_id,
-            completion(
-                worker,
-                assignment,
-            ),
-        )["status"]
-        == "SUCCEEDED"
-    )
+    assert scheduler.complete(attempt_id, completion(worker, assignment))["status"] == "SUCCEEDED"
 
     assert jobs.job(job["id"])["completedTasks"] == 1

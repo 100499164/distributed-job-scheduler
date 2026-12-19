@@ -16,20 +16,13 @@ def create(url, count=48, end=300000):
     body = {
         "name": "real-http",
         "taskCount": count,
-        "payload": {
-            "operation": "PRIME_COUNT",
-            "fromInclusive": 2,
-            "toExclusive": end,
-        },
+        "payload": {"operation": "PRIME_COUNT", "fromInclusive": 2, "toExclusive": end},
     }
 
     request = Request(
         url + "/v1/jobs",
         data=json.dumps(body).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "Idempotency-Key": "e2e",
-        },
+        headers={"Content-Type": "application/json", "Idempotency-Key": "e2e"},
         method="POST",
     )
 
@@ -64,10 +57,7 @@ def test_three_real_worker_processes_match_independent_sieve(cluster, db):
 
         return result if result["status"] == "COMPLETED" else None
 
-    result = eventually(
-        finished,
-        40,
-    )
+    result = eventually(finished, 40)
 
     # Cross-check the distributed result against an independent algorithm.
     assert result["result"]["totalPrimeCount"] == sieve_count(300000)

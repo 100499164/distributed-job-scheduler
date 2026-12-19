@@ -16,10 +16,7 @@ from scheduler.protocol.models import (
 )
 
 
-def range_partitions(
-    payload: Payload,
-    count: int,
-) -> Iterator[tuple[int, dict[str, str | int]]]:
+def range_partitions(payload: Payload, count: int) -> Iterator[tuple[int, dict[str, str | int]]]:
     assert isinstance(payload, (PrimePayload, RangeSumPayload))
 
     start = payload.from_inclusive
@@ -28,22 +25,12 @@ def range_partitions(
     for index, size in enumerate(partition_sizes(payload.work_units, count)):
         end = start + size
 
-        yield (
-            index,
-            {
-                "operation": payload.operation,
-                "fromInclusive": start,
-                "toExclusive": end,
-            },
-        )
+        yield (index, {"operation": payload.operation, "fromInclusive": start, "toExclusive": end})
 
         start = end
 
 
-def partition_sizes(
-    units: int,
-    count: int,
-) -> Iterator[int]:
+def partition_sizes(units: int, count: int) -> Iterator[int]:
     if not 1 <= count <= units:
         raise ValueError("Partitions must be nonempty")
 
@@ -61,30 +48,17 @@ def partition_seed(seed: int, index: int) -> int:
     return int.from_bytes(digest[:8], "big") >> 11
 
 
-def monte_carlo_partitions(
-    payload: Payload,
-    count: int,
-) -> Iterator[tuple[int, dict[str, str | int]]]:
+def monte_carlo_partitions(payload: Payload, count: int) -> Iterator[tuple[int, dict[str, str | int]]]:
     assert isinstance(payload, MonteCarloPayload)
 
     for index, samples in enumerate(partition_sizes(payload.samples, count)):
         yield (
             index,
-            {
-                "operation": payload.operation,
-                "samples": samples,
-                "seed": partition_seed(
-                    payload.seed,
-                    index,
-                ),
-            },
+            {"operation": payload.operation, "samples": samples, "seed": partition_seed(payload.seed, index)},
         )
 
 
-def validate_prime(
-    payload: Payload,
-    result: TaskResult,
-) -> None:
+def validate_prime(payload: Payload, result: TaskResult) -> None:
     assert isinstance(payload, PrimePayload)
     assert isinstance(result, PrimeCountResult)
 
@@ -93,10 +67,7 @@ def validate_prime(
         raise ValueError("primeCount exceeds interval length")
 
 
-def validate_sum(
-    payload: Payload,
-    result: TaskResult,
-) -> None:
+def validate_sum(payload: Payload, result: TaskResult) -> None:
     assert isinstance(payload, RangeSumPayload)
     assert isinstance(result, RangeSumResult)
 
@@ -110,10 +81,7 @@ def validate_sum(
         raise ValueError("rangeSum outside partition bounds")
 
 
-def validate_monte_carlo(
-    payload: Payload,
-    result: TaskResult,
-) -> None:
+def validate_monte_carlo(payload: Payload, result: TaskResult) -> None:
     assert isinstance(payload, MonteCarloPayload)
     assert isinstance(result, MonteCarloResult)
 
@@ -122,32 +90,22 @@ def validate_monte_carlo(
         raise ValueError("samples must match the assigned partition")
 
 
-def reduce_prime(
-    results: Iterable[Mapping[str, int]],
-) -> dict[str, int | float]:
+def reduce_prime(results: Iterable[Mapping[str, int]]) -> dict[str, int | float]:
     return {"totalPrimeCount": sum(result["primeCount"] for result in results)}
 
 
-def reduce_sum(
-    results: Iterable[Mapping[str, int]],
-) -> dict[str, int | float]:
+def reduce_sum(results: Iterable[Mapping[str, int]]) -> dict[str, int | float]:
     return {"totalSum": sum(result["rangeSum"] for result in results)}
 
 
-def reduce_monte_carlo(
-    results: Iterable[Mapping[str, int]],
-) -> dict[str, int | float]:
+def reduce_monte_carlo(results: Iterable[Mapping[str, int]]) -> dict[str, int | float]:
     samples, inside = 0, 0
 
     for result in results:
         samples += result["samples"]
         inside += result["insideCircle"]
 
-    return {
-        "samples": samples,
-        "insideCircle": inside,
-        "piEstimate": 4 * inside / samples,
-    }
+    return {"samples": samples, "insideCircle": inside, "piEstimate": 4 * inside / samples}
 
 
 @dataclass(frozen=True)
@@ -156,57 +114,25 @@ class Workload:
 
     result_type: type[PrimeCountResult] | type[RangeSumResult] | type[MonteCarloResult]
 
-    partition: Callable[
-        [Payload, int],
-        Iterable[tuple[int, dict[str, str | int]]],
-    ]
+    partition: Callable[[Payload, int], Iterable[tuple[int, dict[str, str | int]]]]
 
-    validate: Callable[
-        [Payload, TaskResult],
-        None,
-    ]
+    validate: Callable[[Payload, TaskResult], None]
 
-    reduce: Callable[
-        [Iterable[Mapping[str, int]]],
-        dict[str, int | float],
-    ]
+    reduce: Callable[[Iterable[Mapping[str, int]]], dict[str, int | float]]
 
-    def validate_result(
-        self,
-        payload: Mapping[str, object],
-        result: TaskResult,
-    ) -> None:
+    def validate_result(self, payload: Mapping[str, object], result: TaskResult) -> None:
         # Result type must match the workload that produced the task.
         if type(result) is not self.result_type:
             raise ValueError("Result schema does not match task operation")
 
-        self.validate(
-            self.payload_type.model_validate(payload),
-            result,
-        )
+        self.validate(self.payload_type.model_validate(payload), result)
 
 
 WORKLOADS = {
-    "PRIME_COUNT": Workload(
-        PrimePayload,
-        PrimeCountResult,
-        range_partitions,
-        validate_prime,
-        reduce_prime,
-    ),
-    "RANGE_SUM": Workload(
-        RangeSumPayload,
-        RangeSumResult,
-        range_partitions,
-        validate_sum,
-        reduce_sum,
-    ),
+    "PRIME_COUNT": Workload(PrimePayload, PrimeCountResult, range_partitions, validate_prime, reduce_prime),
+    "RANGE_SUM": Workload(RangeSumPayload, RangeSumResult, range_partitions, validate_sum, reduce_sum),
     "MONTE_CARLO_PI": Workload(
-        MonteCarloPayload,
-        MonteCarloResult,
-        monte_carlo_partitions,
-        validate_monte_carlo,
-        reduce_monte_carlo,
+        MonteCarloPayload, MonteCarloResult, monte_carlo_partitions, validate_monte_carlo, reduce_monte_carlo
     ),
 }
 
@@ -223,11 +149,5 @@ def workload(operation: str) -> Workload:
         raise UnsupportedOperation("Unsupported workload operation") from None
 
 
-def partitions(
-    payload: Payload,
-    count: int,
-) -> Iterable[tuple[int, dict[str, str | int]]]:
-    return workload(payload.operation).partition(
-        payload,
-        count,
-    )
+def partitions(payload: Payload, count: int) -> Iterable[tuple[int, dict[str, str | int]]]:
+    return workload(payload.operation).partition(payload, count)

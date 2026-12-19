@@ -30,10 +30,7 @@ class Settings:
                 raise ValueError(f"{field.name} must be positive")
 
         # Heartbeats must arrive before either liveness window can expire.
-        if self.heartbeat_interval_ms >= min(
-            self.worker_timeout_ms,
-            self.execution_lease_ms,
-        ):
+        if self.heartbeat_interval_ms >= min(self.worker_timeout_ms, self.execution_lease_ms):
             raise ValueError("Heartbeat interval must be below worker timeout and execution lease")
 
         # Keep runtime configuration inside the limits supported by the protocol.

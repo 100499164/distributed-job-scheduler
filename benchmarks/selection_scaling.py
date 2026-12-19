@@ -63,11 +63,7 @@ def fixture(c, jobs, tasks_per_job, history):
             repeat('0', 64)
         FROM generate_series(1, %s) n
         """,
-        (
-            tasks_per_job * 10,
-            tasks_per_job,
-            jobs,
-        ),
+        (tasks_per_job * 10, tasks_per_job, jobs),
     )
 
     c.execute(
@@ -177,11 +173,7 @@ def fixture(c, jobs, tasks_per_job, history):
         )
 
     # Refresh planner statistics after rebuilding the fixture.
-    for table in (
-        "jobs",
-        "tasks",
-        "task_attempts",
-    ):
+    for table in ("jobs", "tasks", "task_attempts"):
         c.execute("ANALYZE " + table)
 
 
@@ -208,13 +200,7 @@ def measure(c, blocker, jobs, samples, warmups, locked_jobs):
                 started = time.perf_counter_ns()
 
                 # Delegate the real execute contract while counting DB round trips.
-                selected = select_task(
-                    cast(
-                        psycopg.Connection[Row],
-                        counted,
-                    ),
-                    ["RANGE_SUM"],
-                )
+                selected = select_task(cast(psycopg.Connection[Row], counted), ["RANGE_SUM"])
 
                 duration = (time.perf_counter_ns() - started) / 1_000_000
 
@@ -239,37 +225,11 @@ def measure(c, blocker, jobs, samples, warmups, locked_jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--jobs",
-        type=int,
-        nargs="+",
-        default=[
-            10,
-            100,
-            1000,
-            5000,
-        ],
-    )
-    parser.add_argument(
-        "--tasks-per-job",
-        type=int,
-        default=10,
-    )
-    parser.add_argument(
-        "--samples",
-        type=int,
-        default=20,
-    )
-    parser.add_argument(
-        "--warmups",
-        type=int,
-        default=3,
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=Path("verification/selection-scaling.json"),
-    )
+    parser.add_argument("--jobs", type=int, nargs="+", default=[10, 100, 1000, 5000])
+    parser.add_argument("--tasks-per-job", type=int, default=10)
+    parser.add_argument("--samples", type=int, default=20)
+    parser.add_argument("--warmups", type=int, default=3)
+    parser.add_argument("--output", type=Path, default=Path("verification/selection-scaling.json"))
 
     args = parser.parse_args()
 
@@ -292,73 +252,34 @@ def main():
     }
 
     with PostgresContainer(image) as postgres:
-        dsn = postgres.get_connection_url().replace(
-            "postgresql+psycopg2://",
-            "postgresql://",
-        )
+        dsn = postgres.get_connection_url().replace("postgresql+psycopg2://", "postgresql://")
 
         migrate(dsn)
 
         with (
-            psycopg.connect(
-                dsn,
-                autocommit=True,
-                row_factory=dict_row,
-            ) as c,
-            psycopg.connect(
-                dsn,
-                autocommit=True,
-                row_factory=dict_row,
-            ) as blocker,
+            psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as c,
+            psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as blocker,
         ):
             report["environment"]["postgres_version"] = c.execute("SELECT version() AS v").fetchone()["v"]
 
             report["environment"]["settings"] = {
                 name: c.execute("SHOW " + name).fetchone()[name]
-                for name in (
-                    "shared_buffers",
-                    "work_mem",
-                    "max_connections",
-                )
+                for name in ("shared_buffers", "work_mem", "max_connections")
             }
 
-            for history in (
-                False,
-                True,
-            ):
+            for history in (False, True):
                 for count in args.jobs:
-                    fixture(
-                        c,
-                        count,
-                        args.tasks_per_job,
-                        history,
-                    )
+                    fixture(c, count, args.tasks_per_job, history)
 
-                    ordered = c.execute(
-                        ELIGIBLE_JOBS,
-                        (["RANGE_SUM"],),
-                    ).fetchall()
+                    ordered = c.execute(ELIGIBLE_JOBS, (["RANGE_SUM"],)).fetchall()
 
                     # Exercise no contention, moderate contention and worst-case contention.
-                    for locked in sorted(
-                        {
-                            0,
-                            min(10, count - 1),
-                            count - 1,
-                        }
-                    ):
+                    for locked in sorted({0, min(10, count - 1), count - 1}):
                         result = {
                             "jobs": count,
                             "tasks": (count * args.tasks_per_job),
                             "historical_attempts": (count if history else 0),
-                            **measure(
-                                c,
-                                blocker,
-                                ordered,
-                                args.samples,
-                                args.warmups,
-                                locked,
-                            ),
+                            **measure(c, blocker, ordered, args.samples, args.warmups, locked),
                         }
 
                         report["results"].append(result)
@@ -368,18 +289,9 @@ def main():
                             flush=True,
                         )
 
-                        args.output.parent.mkdir(
-                            parents=True,
-                            exist_ok=True,
-                        )
+                        args.output.parent.mkdir(parents=True, exist_ok=True)
 
-                        args.output.write_text(
-                            json.dumps(
-                                report,
-                                indent=2,
-                            )
-                            + "\n"
-                        )
+                        args.output.write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":

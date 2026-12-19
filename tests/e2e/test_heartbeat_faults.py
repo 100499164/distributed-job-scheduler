@@ -9,11 +9,7 @@ from test_faults import FAST
 from scheduler.worker.runtime import Worker
 from scheduler.worker.workload import Cancelled
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.e2e,
-    pytest.mark.fault,
-]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.fault]
 
 
 class BlockedWorker(Worker):
@@ -41,23 +37,13 @@ class BlockedWorker(Worker):
 
 @pytest.mark.parametrize("cluster", [FAST], indirect=True)
 def test_suppress_heartbeats_while_old_calculation_stays_alive(cluster, db):
-    old = BlockedWorker(
-        cluster.scheduler_url,
-        suppress_heartbeats=True,
-    )
+    old = BlockedWorker(cluster.scheduler_url, suppress_heartbeats=True)
 
-    thread = threading.Thread(
-        target=old.run,
-        daemon=True,
-    )
+    thread = threading.Thread(target=old.run, daemon=True)
     thread.start()
 
     try:
-        job = create(
-            cluster.api_url,
-            count=1,
-            end=10000,
-        )
+        job = create(cluster.api_url, count=1, end=10000)
 
         assert old.calculating.wait(10)
 
@@ -105,26 +91,15 @@ def test_suppress_heartbeats_while_old_calculation_stays_alive(cluster, db):
         assert not thread.is_alive()
 
 
-@pytest.mark.parametrize(
-    "cluster",
-    [{**FAST, "MAX_EXECUTION_MS": "700"}],
-    indirect=True,
-)
+@pytest.mark.parametrize("cluster", [{**FAST, "MAX_EXECUTION_MS": "700"}], indirect=True)
 def test_healthy_process_with_stalled_calculation_hits_absolute_deadline(cluster, db):
     old = BlockedWorker(cluster.scheduler_url)
 
-    thread = threading.Thread(
-        target=old.run,
-        daemon=True,
-    )
+    thread = threading.Thread(target=old.run, daemon=True)
     thread.start()
 
     try:
-        job = create(
-            cluster.api_url,
-            count=1,
-            end=10000,
-        )
+        job = create(cluster.api_url, count=1, end=10000)
 
         assert old.calculating.wait(10)
 
@@ -142,13 +117,7 @@ def test_healthy_process_with_stalled_calculation_hits_absolute_deadline(cluster
                 ).fetchone()
             )
 
-        assert (
-            eventually(
-                expired,
-                10,
-            )["error_code"]
-            == "EXECUTION_TIMEOUT"
-        )
+        assert eventually(expired, 10)["error_code"] == "EXECUTION_TIMEOUT"
 
         # The process is still healthy; only the attempt exceeded its deadline.
         assert (

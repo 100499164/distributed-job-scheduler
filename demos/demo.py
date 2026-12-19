@@ -50,63 +50,28 @@ def main():
     body = {
         "name": "python-mvp-demo",
         "taskCount": args.tasks,
-        "payload": {
-            "operation": "PRIME_COUNT",
-            "fromInclusive": 2,
-            "toExclusive": args.end,
-        },
+        "payload": {"operation": "PRIME_COUNT", "fromInclusive": 2, "toExclusive": args.end},
     }
 
     key = str(uuid4())
 
-    job = call(
-        args.api,
-        "/v1/jobs",
-        body,
-        key,
-    )
+    job = call(args.api, "/v1/jobs", body, key)
 
     # Replaying the same request must preserve job identity.
-    assert (
-        call(
-            args.api,
-            "/v1/jobs",
-            body,
-            key,
-        )["id"]
-        == job["id"]
-    )
+    assert call(args.api, "/v1/jobs", body, key)["id"] == job["id"]
 
-    print(
-        json.dumps(
-            {
-                "jobId": job["id"],
-                "idempotencyVerified": True,
-            }
-        ),
-        flush=True,
-    )
+    print(json.dumps({"jobId": job["id"], "idempotencyVerified": True}), flush=True)
 
     deadline = time.monotonic() + args.timeout
     last = None
 
     while time.monotonic() < deadline:
-        job = call(
-            args.api,
-            "/v1/jobs/" + job["id"],
-        )
+        job = call(args.api, "/v1/jobs/" + job["id"])
 
-        progress = (
-            job["status"],
-            job["completedTasks"],
-            job["failedTasks"],
-        )
+        progress = (job["status"], job["completedTasks"], job["failedTasks"])
 
         if progress != last:
-            print(
-                json.dumps(job),
-                flush=True,
-            )
+            print(json.dumps(job), flush=True)
             last = progress
 
         if job["status"] == "FAILED":
@@ -118,15 +83,7 @@ def main():
 
             assert job["result"]["totalPrimeCount"] == expected
 
-            print(
-                json.dumps(
-                    {
-                        "verified": True,
-                        "totalPrimeCount": expected,
-                    }
-                ),
-                flush=True,
-            )
+            print(json.dumps({"verified": True, "totalPrimeCount": expected}), flush=True)
             return
 
         time.sleep(0.25)

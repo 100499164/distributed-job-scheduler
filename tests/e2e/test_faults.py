@@ -9,11 +9,7 @@ from test_end_to_end import create, get, sieve_count
 from scheduler.worker.runtime import Client, RemoteError, Worker
 from scheduler.worker.workload import prime_count
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.e2e,
-    pytest.mark.fault,
-]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.fault]
 
 FAST = {
     "HEARTBEAT_INTERVAL_MS": "100",
@@ -31,11 +27,7 @@ def test_kill_calculating_worker_reassign_and_reject_old_result(cluster, db):
 
     eventually(lambda: db.run(lambda c: c.execute("SELECT count(*) AS n FROM workers").fetchone())["n"] == 1)
 
-    job = create(
-        cluster.api_url,
-        count=4,
-        end=800000,
-    )
+    job = create(cluster.api_url, count=4, end=800000)
 
     old = eventually(
         lambda: db.run(
@@ -75,11 +67,7 @@ def test_kill_calculating_worker_reassign_and_reject_old_result(cluster, db):
     with pytest.raises(RemoteError) as error:
         Client(cluster.scheduler_url).post(
             f"/internal/v1/attempts/{old['id']}/completion",
-            {
-                "workerId": str(old["worker_id"]),
-                "outcome": "SUCCEEDED",
-                "result": {"primeCount": 0},
-            },
+            {"workerId": str(old["worker_id"]), "outcome": "SUCCEEDED", "result": {"primeCount": 0}},
         )
 
     assert error.value.status == 409
@@ -106,44 +94,23 @@ def test_kill_calculating_worker_reassign_and_reject_old_result(cluster, db):
         ).fetchone()
     )
 
-    assert history == {
-        "status": "EXPIRED",
-        "error_code": "WORKER_LOST",
-    }
+    assert history == {"status": "EXPIRED", "error_code": "WORKER_LOST"}
 
 
 def test_short_scheduler_restart_preserves_live_attempt(cluster, db):
-    job = create(
-        cluster.api_url,
-        count=1,
-        end=10000,
-    )
+    job = create(cluster.api_url, count=1, end=10000)
 
     client = Client(cluster.scheduler_url)
     worker = str(uuid4())
 
     client.post(
         "/internal/v1/workers/register",
-        {
-            "workerId": worker,
-            "hostname": "test",
-            "capacity": 1,
-            "version": "1",
-        },
+        {"workerId": worker, "hostname": "test", "capacity": 1, "version": "1"},
     )
 
-    assignment = client.post(
-        "/internal/v1/claims",
-        {
-            "workerId": worker,
-            "claimRequestId": str(uuid4()),
-        },
-    )
+    assignment = client.post("/internal/v1/claims", {"workerId": worker, "claimRequestId": str(uuid4())})
 
-    started = client.post(
-        f"/internal/v1/attempts/{assignment['attemptId']}/start",
-        {"workerId": worker},
-    )
+    started = client.post(f"/internal/v1/attempts/{assignment['attemptId']}/start", {"workerId": worker})
 
     cluster.scheduler.kill()
     cluster.scheduler.wait(timeout=5)
@@ -151,59 +118,33 @@ def test_short_scheduler_restart_preserves_live_attempt(cluster, db):
 
     # Restarting the scheduler must not invalidate a still-live attempt.
     assert (
-        client.post(
-            f"/internal/v1/attempts/{assignment['attemptId']}/start",
-            {"workerId": worker},
-        )
-        == started
+        client.post(f"/internal/v1/attempts/{assignment['attemptId']}/start", {"workerId": worker}) == started
     )
 
     client.post(
         f"/internal/v1/attempts/{assignment['attemptId']}/completion",
-        {
-            "workerId": worker,
-            "outcome": "SUCCEEDED",
-            "result": {"primeCount": prime_count(2, 10000)},
-        },
+        {"workerId": worker, "outcome": "SUCCEEDED", "result": {"primeCount": prime_count(2, 10000)}},
     )
 
     assert get(cluster.api_url + "/v1/jobs/" + job["id"])["result"]["totalPrimeCount"] == 1229
 
 
 def test_scheduler_restart_with_expired_lease_recovers_state(cluster, db):
-    job = create(
-        cluster.api_url,
-        count=1,
-        end=10000,
-    )
+    job = create(cluster.api_url, count=1, end=10000)
 
     client = Client(cluster.scheduler_url)
     worker = str(uuid4())
 
     client.post(
         "/internal/v1/workers/register",
-        {
-            "workerId": worker,
-            "hostname": "test",
-            "capacity": 1,
-            "version": "1",
-        },
+        {"workerId": worker, "hostname": "test", "capacity": 1, "version": "1"},
     )
 
     claim_key = str(uuid4())
 
-    assignment = client.post(
-        "/internal/v1/claims",
-        {
-            "workerId": worker,
-            "claimRequestId": claim_key,
-        },
-    )
+    assignment = client.post("/internal/v1/claims", {"workerId": worker, "claimRequestId": claim_key})
 
-    client.post(
-        f"/internal/v1/attempts/{assignment['attemptId']}/start",
-        {"workerId": worker},
-    )
+    client.post(f"/internal/v1/attempts/{assignment['attemptId']}/start", {"workerId": worker})
 
     cluster.scheduler.kill()
     cluster.scheduler.wait(timeout=5)
@@ -226,13 +167,7 @@ def test_scheduler_restart_with_expired_lease_recovers_state(cluster, db):
 
     # The old claim identity cannot revive an expired assignment.
     with pytest.raises(RemoteError) as error:
-        client.post(
-            "/internal/v1/claims",
-            {
-                "workerId": worker,
-                "claimRequestId": claim_key,
-            },
-        )
+        client.post("/internal/v1/claims", {"workerId": worker, "claimRequestId": claim_key})
 
     assert error.value.status == 409
 
@@ -274,37 +209,17 @@ class CountingWorker(Worker):
         return super()._calculate(slot)
 
 
-@pytest.mark.parametrize(
-    "suffix",
-    [
-        "/claims",
-        "/start",
-        "/completion",
-    ],
-)
+@pytest.mark.parametrize("suffix", ["/claims", "/start", "/completion"])
 def test_worker_retries_same_identity_after_response_loss(cluster, db, suffix):
-    client = DropOnce(
-        cluster.scheduler_url,
-        suffix,
-    )
+    client = DropOnce(cluster.scheduler_url, suffix)
 
-    worker = CountingWorker(
-        cluster.scheduler_url,
-        client=client,
-    )
+    worker = CountingWorker(cluster.scheduler_url, client=client)
 
-    thread = threading.Thread(
-        target=worker.run,
-        daemon=True,
-    )
+    thread = threading.Thread(target=worker.run, daemon=True)
     thread.start()
 
     try:
-        job = create(
-            cluster.api_url,
-            count=1,
-            end=10000,
-        )
+        job = create(cluster.api_url, count=1, end=10000)
 
         result = eventually(
             lambda: (

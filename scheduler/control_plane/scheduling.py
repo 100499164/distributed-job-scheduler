@@ -51,129 +51,61 @@ class Scheduler:
         self.hook = hook
         self.metrics = metrics or Metrics()
 
-    def _worker(
-        self,
-        c: Connection[Row],
-        worker_id: UUID,
-    ) -> Row:
+    def _worker(self, c: Connection[Row], worker_id: UUID) -> Row:
         # Lock the worker before making decisions about its session or capacity.
-        row = c.execute(
-            "SELECT * FROM workers WHERE id=%s FOR UPDATE",
-            (worker_id,),
-        ).fetchone()
+        row = c.execute("SELECT * FROM workers WHERE id=%s FOR UPDATE", (worker_id,)).fetchone()
 
         if row is None:
-            raise Conflict(
-                "NOT_FOUND",
-                "Worker not found",
-                404,
-            )
+            raise Conflict("NOT_FOUND", "Worker not found", 404)
 
-        self.hook(
-            "worker_locked",
-            c,
-        )
+        self.hook("worker_locked", c)
 
         return row
 
-    def _session(
-        self,
-        worker: Row,
-        now: datetime,
-    ) -> None:
-        if not session_valid(
-            worker,
-            now,
-            self.settings.worker_timeout_ms,
-        ):
-            raise Conflict(
-                "SESSION_EXPIRED",
-                "Worker session expired; stop this instance",
-            )
+    def _session(self, worker: Row, now: datetime) -> None:
+        if not session_valid(worker, now, self.settings.worker_timeout_ms):
+            raise Conflict("SESSION_EXPIRED", "Worker session expired; stop this instance")
 
     def _attempt(
-        self,
-        c: Connection[Row],
-        attempt_id: UUID,
-        owner: UUID | None = None,
+        self, c: Connection[Row], attempt_id: UUID, owner: UUID | None = None
     ) -> tuple[Row, Row, Row]:
         # Only immutable relationship data is read before taking locks.
         identity = c.execute(
-            "SELECT task_id,worker_id FROM task_attempts WHERE id=%s",
-            (attempt_id,),
+            "SELECT task_id,worker_id FROM task_attempts WHERE id=%s", (attempt_id,)
         ).fetchone()
 
         if identity is None:
-            raise Conflict(
-                "NOT_FOUND",
-                "Attempt not found",
-                404,
-            )
+            raise Conflict("NOT_FOUND", "Attempt not found", 404)
 
         # Keep lock order consistent: worker -> task -> attempt.
-        worker = self._worker(
-            c,
-            identity["worker_id"],
-        )
+        worker = self._worker(c, identity["worker_id"])
 
         task = required_row(
-            c.execute(
-                "SELECT * FROM tasks WHERE id=%s FOR UPDATE",
-                (identity["task_id"],),
-            ).fetchone()
+            c.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity["task_id"],)).fetchone()
         )
 
         attempt = required_row(
-            c.execute(
-                "SELECT * FROM task_attempts WHERE id=%s FOR UPDATE",
-                (attempt_id,),
-            ).fetchone()
+            c.execute("SELECT * FROM task_attempts WHERE id=%s FOR UPDATE", (attempt_id,)).fetchone()
         )
 
         if owner is not None and attempt["worker_id"] != owner:
-            raise Conflict(
-                "WRONG_OWNER",
-                "Attempt belongs to another worker",
-            )
+            raise Conflict("WRONG_OWNER", "Attempt belongs to another worker")
 
         return worker, task, attempt
 
-    def _valid(
-        self,
-        worker: Row,
-        task: Row,
-        attempt: Row,
-        now: datetime,
-        allowed: set[str],
-    ) -> None:
-        self._session(
-            worker,
-            now,
-        )
+    def _valid(self, worker: Row, task: Row, attempt: Row, now: datetime, allowed: set[str]) -> None:
+        self._session(worker, now)
 
         # Reject stale or expired attempts before changing any state.
-        if attempt["status"] not in allowed or not attempt_valid(
-            attempt,
-            now,
-        ):
-            raise Conflict(
-                "STALE_ATTEMPT",
-                f"Attempt is not executable ({attempt['status']})",
-            )
+        if attempt["status"] not in allowed or not attempt_valid(attempt, now):
+            raise Conflict("STALE_ATTEMPT", f"Attempt is not executable ({attempt['status']})")
 
         # Active task and attempt states must always match.
         if task["status"] != attempt["status"]:
-            raise Conflict(
-                "INVARIANT_VIOLATION",
-                "Task and active attempt disagree",
-                503,
-            )
+            raise Conflict("INVARIANT_VIOLATION", "Task and active attempt disagree", 503)
 
     @staticmethod
-    def _assignment(
-        task: Row,
-        attempt: Row,
-    ) -> Assignment:
+    def _assignment(task: Row, attempt: Row) -> Assignment:
         return {
             "taskId": task["id"],
             "attemptId": attempt["id"],
@@ -184,20 +116,11 @@ class Scheduler:
             "payload": task["payload"],
         }
 
-    def register(
-        self,
-        request: Register,
-    ) -> Row:
+    def register(self, request: Register) -> Row:
         if request.capacity > self.settings.max_capacity:
-            raise Conflict(
-                "CAPACITY_LIMIT",
-                "Capacity exceeds configured limit",
-                400,
-            )
+            raise Conflict("CAPACITY_LIMIT", "Capacity exceeds configured limit", 400)
 
-        def transaction(
-            c: Connection[Row],
-        ) -> Row:
+        def transaction(c: Connection[Row]) -> Row:
             # Registration is idempotent for the same worker identity.
             c.execute(
                 """
@@ -221,15 +144,9 @@ class Scheduler:
                 ),
             )
 
-            worker = self._worker(
-                c,
-                request.worker_id,
-            )
+            worker = self._worker(c, request.worker_id)
 
-            self._session(
-                worker,
-                db_now(c),
-            )
+            self._session(worker, db_now(c))
 
             # A worker ID cannot be reused with different registration data.
             if (
@@ -237,16 +154,8 @@ class Scheduler:
                 worker["version"],
                 worker["capacity"],
                 sorted(worker["supported_operations"]),
-            ) != (
-                request.hostname,
-                request.version,
-                request.capacity,
-                request.supported_operations,
-            ):
-                raise Conflict(
-                    "REGISTRATION_CONFLICT",
-                    "Registration data is immutable",
-                )
+            ) != (request.hostname, request.version, request.capacity, request.supported_operations):
+                raise Conflict("REGISTRATION_CONFLICT", "Registration data is immutable")
 
             return {
                 "workerId": worker["id"],
@@ -267,51 +176,24 @@ class Scheduler:
 
         return result
 
-    def start(
-        self,
-        attempt_id: UUID,
-        owner: UUID,
-    ) -> Row:
-        def transaction(
-            c: Connection[Row],
-        ) -> Row:
-            worker, task, attempt = self._attempt(
-                c,
-                attempt_id,
-                owner,
-            )
+    def start(self, attempt_id: UUID, owner: UUID) -> Row:
+        def transaction(c: Connection[Row]) -> Row:
+            worker, task, attempt = self._attempt(c, attempt_id, owner)
 
             now = db_now(c)
 
-            self._valid(
-                worker,
-                task,
-                attempt,
-                now,
-                {"ASSIGNED", "RUNNING"},
-            )
+            self._valid(worker, task, attempt, now, {"ASSIGNED", "RUNNING"})
 
             # Starting twice is safe: only ASSIGNED performs the transition.
             if attempt["status"] == "ASSIGNED":
-                transition(
-                    "attempt",
-                    "ASSIGNED",
-                    "RUNNING",
-                )
+                transition("attempt", "ASSIGNED", "RUNNING")
 
-                transition(
-                    "task",
-                    "ASSIGNED",
-                    "RUNNING",
-                )
+                transition("task", "ASSIGNED", "RUNNING")
 
                 # Execution cannot outlive the absolute execution deadline.
                 deadline = now + timedelta(milliseconds=self.settings.max_execution_ms)
 
-                lease = min(
-                    now + timedelta(milliseconds=self.settings.execution_lease_ms),
-                    deadline,
-                )
+                lease = min(now + timedelta(milliseconds=self.settings.execution_lease_ms), deadline)
 
                 attempt = required_row(
                     c.execute(
@@ -324,12 +206,7 @@ class Scheduler:
                         WHERE id=%s
                         RETURNING *
                         """,
-                        (
-                            now,
-                            deadline,
-                            lease,
-                            attempt_id,
-                        ),
+                        (now, deadline, lease, attempt_id),
                     ).fetchone()
                 )
 
@@ -340,16 +217,10 @@ class Scheduler:
                         first_started_at=coalesce(first_started_at,%s)
                     WHERE id=%s
                     """,
-                    (
-                        now,
-                        task["id"],
-                    ),
+                    (now, task["id"]),
                 )
 
-            self.hook(
-                "start_before_commit",
-                c,
-            )
+            self.hook("start_before_commit", c)
 
             return {
                 "attemptId": attempt_id,
@@ -361,32 +232,15 @@ class Scheduler:
 
         result = self.db.run(transaction)
 
-        event(
-            "attempt_started",
-            worker_id=owner,
-            attempt_id=attempt_id,
-            new_state="RUNNING",
-        )
+        event("attempt_started", worker_id=owner, attempt_id=attempt_id, new_state="RUNNING")
 
         return result
 
-    def _job(
-        self,
-        c: Connection[Row],
-        job_id: UUID,
-    ) -> Row:
+    def _job(self, c: Connection[Row], job_id: UUID) -> Row:
         # Lock the job before updating aggregate task counters.
-        job = required_row(
-            c.execute(
-                "SELECT * FROM jobs WHERE id=%s FOR UPDATE",
-                (job_id,),
-            ).fetchone()
-        )
+        job = required_row(c.execute("SELECT * FROM jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone())
 
-        self.hook(
-            "job_locked",
-            c,
-        )
+        self.hook("job_locked", c)
 
         return job
 
@@ -400,11 +254,7 @@ class Scheduler:
         error: str | None = None,
         jitter: float = 1,
     ) -> None:
-        transition(
-            "task",
-            task["status"],
-            new_state,
-        )
+        transition("task", task["status"], new_state)
 
         # Retryable tasks go back to the queue after their backoff delay.
         if new_state == "RETRY_WAIT":
@@ -416,15 +266,7 @@ class Scheduler:
                     available_at=%s
                 WHERE id=%s
                 """,
-                (
-                    error,
-                    now
-                    + backoff(
-                        task["attempt_count"],
-                        jitter,
-                    ),
-                    task["id"],
-                ),
+                (error, now + backoff(task["attempt_count"], jitter), task["id"]),
             )
 
             return
@@ -437,12 +279,7 @@ class Scheduler:
                 finished_at=%s
             WHERE id=%s
             """,
-            (
-                new_state,
-                error,
-                now,
-                task["id"],
-            ),
+            (new_state, error, now, task["id"]),
         )
 
         completed = job["completed_tasks"]
@@ -462,11 +299,7 @@ class Scheduler:
         if finished:
             state = "FAILED" if failed else "COMPLETED"
 
-            transition(
-                "job",
-                job["status"],
-                state,
-            )
+            transition("job", job["status"], state)
 
         c.execute(
             """
@@ -477,92 +310,43 @@ class Scheduler:
                 finished_at=%s
             WHERE id=%s
             """,
-            (
-                completed,
-                failed,
-                state,
-                now if finished else None,
-                job["id"],
-            ),
+            (completed, failed, state, now if finished else None, job["id"]),
         )
 
-    def complete(
-        self,
-        attempt_id: UUID,
-        request: Completion,
-    ) -> Row:
+    def complete(self, attempt_id: UUID, request: Completion) -> Row:
         # Hash the completion so repeated requests can be handled idempotently.
-        content = request.model_dump(
-            mode="json",
-            by_alias=True,
-            exclude={"worker_id"},
-        )
+        content = request.model_dump(mode="json", by_alias=True, exclude={"worker_id"})
 
         digest = fingerprint(content)
 
         # Spread retries slightly to avoid synchronized retry bursts.
-        jitter = random.uniform(
-            0.8,
-            1.2,
-        )
+        jitter = random.uniform(0.8, 1.2)
 
-        def transaction(
-            c: Connection[Row],
-        ) -> tuple[Row, str]:
-            worker, task, attempt = self._attempt(
-                c,
-                attempt_id,
-                request.worker_id,
-            )
+        def transaction(c: Connection[Row]) -> tuple[Row, str]:
+            worker, task, attempt = self._attempt(c, attempt_id, request.worker_id)
 
             # A completion that was already accepted can be safely replayed.
             if attempt["completion_hash"] is not None:
                 if attempt["completion_hash"] != digest:
-                    raise Conflict(
-                        "COMPLETION_CONFLICT",
-                        "Accepted completion has different content",
-                    )
+                    raise Conflict("COMPLETION_CONFLICT", "Accepted completion has different content")
 
-                return {
-                    "attemptId": attempt_id,
-                    "status": attempt["status"],
-                }, "duplicate"
+                return {"attemptId": attempt_id, "status": attempt["status"]}, "duplicate"
 
-            job = self._job(
-                c,
-                task["job_id"],
-            )
+            job = self._job(c, task["job_id"])
 
             now = db_now(c)
 
-            self._valid(
-                worker,
-                task,
-                attempt,
-                now,
-                {"RUNNING"},
-            )
+            self._valid(worker, task, attempt, now, {"RUNNING"})
 
             # Validate successful results against the workload contract.
             if request.result is not None:
                 try:
-                    workload(task["payload"]["operation"]).validate_result(
-                        task["payload"],
-                        request.result,
-                    )
+                    workload(task["payload"]["operation"]).validate_result(task["payload"], request.result)
 
                 except ValueError as exc:
-                    raise Conflict(
-                        "INVALID_RESULT",
-                        str(exc),
-                        400,
-                    ) from None
+                    raise Conflict("INVALID_RESULT", str(exc), 400) from None
 
-            transition(
-                "attempt",
-                attempt["status"],
-                request.outcome,
-            )
+            transition("attempt", attempt["status"], request.outcome)
 
             error = request.error.code if request.error else None
 
@@ -570,11 +354,7 @@ class Scheduler:
             new_state = (
                 "COMPLETED"
                 if request.outcome == "SUCCEEDED"
-                else retry_state(
-                    task["attempt_count"],
-                    task["max_retries"],
-                    error,
-                )
+                else retry_state(task["attempt_count"], task["max_retries"], error)
             )
 
             c.execute(
@@ -599,37 +379,17 @@ class Scheduler:
                 ),
             )
 
-            self._finish_task(
-                c,
-                task,
-                job,
-                now,
-                new_state,
-                error,
-                jitter,
-            )
+            self._finish_task(c, task, job, now, new_state, error, jitter)
 
-            self.hook(
-                "completion_before_commit",
-                c,
-            )
+            self.hook("completion_before_commit", c)
 
-            return {
-                "attemptId": attempt_id,
-                "status": request.outcome,
-            }, new_state
+            return {"attemptId": attempt_id, "status": request.outcome}, new_state
 
         result, outcome = self.db.run(transaction)
 
-        self.hook(
-            "completion_after_commit",
-            None,
-        )
+        self.hook("completion_after_commit", None)
 
-        self.metrics.operations.labels(
-            "completion",
-            outcome,
-        ).inc()
+        self.metrics.operations.labels("completion", outcome).inc()
 
         if outcome == "RETRY_WAIT":
             self.metrics.retries.inc()
@@ -643,25 +403,12 @@ class Scheduler:
 
         return result
 
-    def heartbeat(
-        self,
-        worker_id: UUID,
-        request: Heartbeat,
-    ) -> Row:
-        def transaction(
-            c: Connection[Row],
-        ) -> Row:
-            worker = self._worker(
-                c,
-                worker_id,
-            )
+    def heartbeat(self, worker_id: UUID, request: Heartbeat) -> Row:
+        def transaction(c: Connection[Row]) -> Row:
+            worker = self._worker(c, worker_id)
 
             if len(request.active_attempt_ids) > worker["capacity"]:
-                raise Conflict(
-                    "HEARTBEAT_LIMIT",
-                    "Attempt list exceeds session capacity",
-                    400,
-                )
+                raise Conflict("HEARTBEAT_LIMIT", "Attempt list exceeds session capacity", 400)
 
             # Discover attempt ownership before locking their tasks.
             identities = c.execute(
@@ -708,10 +455,7 @@ class Scheduler:
 
             now = db_now(c)
 
-            self._session(
-                worker,
-                now,
-            )
+            self._session(worker, now)
 
             # Heartbeat renews the worker session first.
             c.execute(
@@ -720,10 +464,7 @@ class Scheduler:
                 SET last_heartbeat_at=%s
                 WHERE id=%s
                 """,
-                (
-                    now,
-                    worker_id,
-                ),
+                (now, worker_id),
             )
 
             renewed, rejected = [], []
@@ -740,10 +481,7 @@ class Scheduler:
                 elif a is None or a["status"] != "RUNNING":
                     reason = "NOT_RUNNING"
 
-                elif not attempt_valid(
-                    a,
-                    now,
-                ):
+                elif not attempt_valid(a, now):
                     reason = "EXPIRED"
 
                 elif task_states[a["task_id"]] != "RUNNING":
@@ -762,51 +500,24 @@ class Scheduler:
                         SET lease_expires_at=%s
                         WHERE id=%s
                         """,
-                        (
-                            lease,
-                            aid,
-                        ),
+                        (lease, aid),
                     )
 
-                    renewed.append(
-                        {
-                            "attemptId": aid,
-                            "leaseExpiresAt": lease,
-                        }
-                    )
+                    renewed.append({"attemptId": aid, "leaseExpiresAt": lease})
 
                     continue
 
-                rejected.append(
-                    {
-                        "attemptId": aid,
-                        "reason": reason,
-                    }
-                )
+                rejected.append({"attemptId": aid, "reason": reason})
 
-            self.hook(
-                "heartbeat_before_commit",
-                c,
-            )
+            self.hook("heartbeat_before_commit", c)
 
-            return {
-                "renewed": renewed,
-                "rejected": rejected,
-            }
+            return {"renewed": renewed, "rejected": rejected}
 
         return self.db.run(transaction)
 
-    def claim(
-        self,
-        request: Claim,
-    ) -> Assignment | None:
-        def transaction(
-            c: Connection[Row],
-        ) -> tuple[Assignment | None, str]:
-            worker = self._worker(
-                c,
-                request.worker_id,
-            )
+    def claim(self, request: Claim) -> Assignment | None:
+        def transaction(c: Connection[Row]) -> tuple[Assignment | None, str]:
+            worker = self._worker(c, request.worker_id)
 
             # claim_request_id makes claiming safe to retry.
             previous = c.execute(
@@ -816,36 +527,17 @@ class Scheduler:
                 WHERE worker_id=%s
                     AND claim_request_id=%s
                 """,
-                (
-                    request.worker_id,
-                    request.claim_request_id,
-                ),
+                (request.worker_id, request.claim_request_id),
             ).fetchone()
 
             if previous:
-                worker, previous_task, previous_attempt = self._attempt(
-                    c,
-                    previous["id"],
-                    request.worker_id,
-                )
+                worker, previous_task, previous_attempt = self._attempt(c, previous["id"], request.worker_id)
 
-                self._valid(
-                    worker,
-                    previous_task,
-                    previous_attempt,
-                    db_now(c),
-                    {"ASSIGNED"},
-                )
+                self._valid(worker, previous_task, previous_attempt, db_now(c), {"ASSIGNED"})
 
-                return self._assignment(
-                    previous_task,
-                    previous_attempt,
-                ), "duplicate"
+                return self._assignment(previous_task, previous_attempt), "duplicate"
 
-            self._session(
-                worker,
-                db_now(c),
-            )
+            self._session(worker, db_now(c))
 
             # Capacity is checked again after locking the worker.
             occupied = required_row(
@@ -861,16 +553,10 @@ class Scheduler:
             )["n"]
 
             if occupied >= worker["capacity"]:
-                raise Conflict(
-                    "CAPACITY_EXHAUSTED",
-                    "Reconcile local slots; do not register a new identity",
-                )
+                raise Conflict("CAPACITY_EXHAUSTED", "Reconcile local slots; do not register a new identity")
 
             # Selection only returns work compatible with this worker.
-            task = select_task(
-                c,
-                worker["supported_operations"],
-            )
+            task = select_task(c, worker["supported_operations"])
 
             if task is None:
                 return None, "empty"
@@ -888,39 +574,21 @@ class Scheduler:
             )
 
             # A claim should never target work belonging to a finished job.
-            if job["status"] not in (
-                "QUEUED",
-                "RUNNING",
-            ):
-                raise Conflict(
-                    "INVARIANT_VIOLATION",
-                    "Eligible task belongs to a terminal job",
-                    503,
-                )
+            if job["status"] not in ("QUEUED", "RUNNING"):
+                raise Conflict("INVARIANT_VIOLATION", "Eligible task belongs to a terminal job", 503)
 
             # Recheck operation compatibility before creating the attempt.
             if (
                 job["operation"] not in worker["supported_operations"]
                 or task["payload"]["operation"] != job["operation"]
             ):
-                raise Conflict(
-                    "INVARIANT_VIOLATION",
-                    "Task operation is incompatible with worker/job",
-                    503,
-                )
+                raise Conflict("INVARIANT_VIOLATION", "Task operation is incompatible with worker/job", 503)
 
             now = db_now(c)
 
-            self._session(
-                worker,
-                now,
-            )
+            self._session(worker, now)
 
-            transition(
-                "task",
-                task["status"],
-                "ASSIGNED",
-            )
+            transition("task", task["status"], "ASSIGNED")
 
             # The assignment lease limits how long a worker has to start.
             attempt = required_row(
@@ -963,11 +631,7 @@ class Scheduler:
 
             # The first accepted claim moves the job into RUNNING.
             if job["status"] == "QUEUED":
-                transition(
-                    "job",
-                    job["status"],
-                    "RUNNING",
-                )
+                transition("job", job["status"], "RUNNING")
 
                 c.execute(
                     """
@@ -976,28 +640,16 @@ class Scheduler:
                         started_at=%s
                     WHERE id=%s
                     """,
-                    (
-                        now,
-                        job["id"],
-                    ),
+                    (now, job["id"]),
                 )
 
-            self.hook(
-                "claim_before_commit",
-                c,
-            )
+            self.hook("claim_before_commit", c)
 
-            return self._assignment(
-                task,
-                attempt,
-            ), "accepted"
+            return self._assignment(task, attempt), "accepted"
 
         result, outcome = self.db.run(transaction)
 
-        self.metrics.operations.labels(
-            "claim",
-            outcome,
-        ).inc()
+        self.metrics.operations.labels("claim", outcome).inc()
 
         if result:
             if outcome == "accepted":

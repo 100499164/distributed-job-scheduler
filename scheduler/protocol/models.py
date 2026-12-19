@@ -3,28 +3,14 @@
 from typing import Annotated, Literal, Self, get_args
 from uuid import UUID
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictInt,
-    field_validator,
-    model_validator,
-)
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
-Operation = Literal[
-    "PRIME_COUNT",
-    "RANGE_SUM",
-    "MONTE_CARLO_PI",
-]
+Operation = Literal["PRIME_COUNT", "RANGE_SUM", "MONTE_CARLO_PI"]
 
 KNOWN_OPERATIONS = tuple(sorted(get_args(Operation)))
 
 
-def canonical_operations(
-    operations: list[Operation],
-) -> list[Operation]:
+def canonical_operations(operations: list[Operation]) -> list[Operation]:
     # Keep capabilities unique and consistently ordered.
     if len(set(operations)) != len(operations):
         raise ValueError("Duplicate supported operation")
@@ -33,13 +19,7 @@ def canonical_operations(
 
 
 SupportedOperations = Annotated[
-    list[Operation],
-    Field(
-        strict=True,
-        min_length=1,
-        max_length=3,
-    ),
-    AfterValidator(canonical_operations),
+    list[Operation], Field(strict=True, min_length=1, max_length=3), AfterValidator(canonical_operations)
 ]
 
 
@@ -51,11 +31,7 @@ def camel(value: str) -> str:
 
 class WireModel(BaseModel):
     # Wire format uses camelCase and rejects unknown fields.
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        alias_generator=camel,
-    )
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, alias_generator=camel)
 
 
 class IntervalPayload(WireModel):
@@ -78,61 +54,25 @@ class IntervalPayload(WireModel):
 class PrimePayload(IntervalPayload):
     operation: Literal["PRIME_COUNT"] = "PRIME_COUNT"
 
-    from_inclusive: Annotated[
-        StrictInt,
-        Field(
-            ge=2,
-            le=999_999_999,
-        ),
-    ]
+    from_inclusive: Annotated[StrictInt, Field(ge=2, le=999_999_999)]
 
-    to_exclusive: Annotated[
-        StrictInt,
-        Field(
-            ge=3,
-            le=1_000_000_000,
-        ),
-    ]
+    to_exclusive: Annotated[StrictInt, Field(ge=3, le=1_000_000_000)]
 
 
 class RangeSumPayload(IntervalPayload):
     operation: Literal["RANGE_SUM"] = "RANGE_SUM"
 
-    from_inclusive: Annotated[
-        StrictInt,
-        Field(
-            ge=-100_000_000,
-            le=99_999_999,
-        ),
-    ]
+    from_inclusive: Annotated[StrictInt, Field(ge=-100_000_000, le=99_999_999)]
 
-    to_exclusive: Annotated[
-        StrictInt,
-        Field(
-            ge=-99_999_999,
-            le=100_000_000,
-        ),
-    ]
+    to_exclusive: Annotated[StrictInt, Field(ge=-99_999_999, le=100_000_000)]
 
 
 class MonteCarloPayload(WireModel):
     operation: Literal["MONTE_CARLO_PI"] = "MONTE_CARLO_PI"
 
-    samples: Annotated[
-        StrictInt,
-        Field(
-            ge=1,
-            le=100_000_000,
-        ),
-    ]
+    samples: Annotated[StrictInt, Field(ge=1, le=100_000_000)]
 
-    seed: Annotated[
-        StrictInt,
-        Field(
-            ge=0,
-            le=2**53 - 1,
-        ),
-    ]
+    seed: Annotated[StrictInt, Field(ge=0, le=2**53 - 1)]
 
     @property
     def work_units(self) -> int:
@@ -140,66 +80,30 @@ class MonteCarloPayload(WireModel):
 
 
 # Pydantic chooses the payload model from the operation field.
-Payload = Annotated[
-    PrimePayload | RangeSumPayload | MonteCarloPayload,
-    Field(discriminator="operation"),
-]
+Payload = Annotated[PrimePayload | RangeSumPayload | MonteCarloPayload, Field(discriminator="operation")]
 
 
 class CreateJob(WireModel):
-    name: Annotated[
-        str,
-        Field(
-            min_length=1,
-            max_length=120,
-        ),
-    ]
+    name: Annotated[str, Field(min_length=1, max_length=120)]
 
-    task_count: Annotated[
-        StrictInt,
-        Field(
-            ge=1,
-            le=10000,
-        ),
-    ]
+    task_count: Annotated[StrictInt, Field(ge=1, le=10000)]
 
     payload: Payload
 
-    max_retries: (
-        Annotated[
-            StrictInt,
-            Field(
-                ge=0,
-                le=10,
-            ),
-        ]
-        | None
-    ) = None
+    max_retries: Annotated[StrictInt, Field(ge=0, le=10)] | None = None
 
-    @field_validator(
-        "payload",
-        mode="before",
-    )
+    @field_validator("payload", mode="before")
     @classmethod
-    def legacy_operation(
-        cls,
-        value: object,
-    ) -> object:
+    def legacy_operation(cls, value: object) -> object:
         # Older requests without an operation default to PRIME_COUNT.
         if isinstance(value, dict) and "operation" not in value:
-            return {
-                **value,
-                "operation": "PRIME_COUNT",
-            }
+            return {**value, "operation": "PRIME_COUNT"}
 
         return value
 
     @field_validator("name")
     @classmethod
-    def nonblank(
-        cls,
-        value: str,
-    ) -> str:
+    def nonblank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("Name cannot be blank")
 
@@ -217,21 +121,9 @@ class CreateJob(WireModel):
 class Register(WireModel):
     worker_id: UUID
 
-    hostname: Annotated[
-        str,
-        Field(
-            min_length=1,
-            max_length=255,
-        ),
-    ]
+    hostname: Annotated[str, Field(min_length=1, max_length=255)]
 
-    capacity: Annotated[
-        StrictInt,
-        Field(
-            ge=1,
-            le=64,
-        ),
-    ]
+    capacity: Annotated[StrictInt, Field(ge=1, le=64)]
 
     version: Literal["1"]
 
@@ -249,19 +141,11 @@ class Owner(WireModel):
 
 
 class Heartbeat(WireModel):
-    active_attempt_ids: Annotated[
-        list[UUID],
-        Field(
-            max_length=64,
-        ),
-    ]
+    active_attempt_ids: Annotated[list[UUID], Field(max_length=64)]
 
     @field_validator("active_attempt_ids")
     @classmethod
-    def unique(
-        cls,
-        value: list[UUID],
-    ) -> list[UUID]:
+    def unique(cls, value: list[UUID]) -> list[UUID]:
         # Duplicate IDs would make lease renewal ambiguous.
         if len(set(value)) != len(value):
             raise ValueError("Duplicate attempt IDs")
@@ -270,41 +154,17 @@ class Heartbeat(WireModel):
 
 
 class PrimeCountResult(WireModel):
-    prime_count: Annotated[
-        StrictInt,
-        Field(
-            ge=0,
-            le=1_000_000_000,
-        ),
-    ]
+    prime_count: Annotated[StrictInt, Field(ge=0, le=1_000_000_000)]
 
 
 class RangeSumResult(WireModel):
-    range_sum: Annotated[
-        StrictInt,
-        Field(
-            ge=-(2**53 - 1),
-            le=2**53 - 1,
-        ),
-    ]
+    range_sum: Annotated[StrictInt, Field(ge=-(2**53 - 1), le=2**53 - 1)]
 
 
 class MonteCarloResult(WireModel):
-    samples: Annotated[
-        StrictInt,
-        Field(
-            ge=1,
-            le=100_000_000,
-        ),
-    ]
+    samples: Annotated[StrictInt, Field(ge=1, le=100_000_000)]
 
-    inside_circle: Annotated[
-        StrictInt,
-        Field(
-            ge=0,
-            le=100_000_000,
-        ),
-    ]
+    inside_circle: Annotated[StrictInt, Field(ge=0, le=100_000_000)]
 
     @model_validator(mode="after")
     def bounded_hits(self) -> Self:
@@ -319,21 +179,13 @@ TaskResult = PrimeCountResult | RangeSumResult | MonteCarloResult
 
 
 class ExecutionError(WireModel):
-    code: Literal[
-        "TRANSIENT_ERROR",
-        "INVALID_PAYLOAD",
-        "UNSUPPORTED_OPERATION",
-        "EXECUTION_ERROR",
-    ]
+    code: Literal["TRANSIENT_ERROR", "INVALID_PAYLOAD", "UNSUPPORTED_OPERATION", "EXECUTION_ERROR"]
 
     message: str
 
     @field_validator("message")
     @classmethod
-    def byte_limit(
-        cls,
-        value: str,
-    ) -> str:
+    def byte_limit(cls, value: str) -> str:
         # Limit the encoded size, not just the number of characters.
         if len(value.encode("utf-8")) > 2048:
             raise ValueError("Error message exceeds 2 KiB")
@@ -342,10 +194,7 @@ class ExecutionError(WireModel):
 
 
 class Completion(Owner):
-    outcome: Literal[
-        "SUCCEEDED",
-        "FAILED",
-    ]
+    outcome: Literal["SUCCEEDED", "FAILED"]
 
     result: TaskResult | None = None
     error: ExecutionError | None = None

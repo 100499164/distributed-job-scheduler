@@ -25,10 +25,7 @@ from scheduler.worker.runtime import Slot, Worker
 @pytest.fixture
 def records(caplog):
     logger.addHandler(caplog.handler)
-    caplog.set_level(
-        "INFO",
-        logger="scheduler",
-    )
+    caplog.set_level("INFO", logger="scheduler")
 
     try:
         yield caplog
@@ -54,25 +51,13 @@ def test_prime_result_rename_preserves_wire_and_completion():
     assert result.model_dump(by_alias=True) == {"primeCount": 4}
 
     completion = Completion.model_validate(
-        {
-            "workerId": str(uuid4()),
-            "outcome": "SUCCEEDED",
-            "result": {
-                "primeCount": 4,
-            },
-        }
+        {"workerId": str(uuid4()), "outcome": "SUCCEEDED", "result": {"primeCount": 4}}
     )
 
-    assert isinstance(
-        completion.result,
-        PrimeCountResult,
-    )
+    assert isinstance(completion.result, PrimeCountResult)
 
     # Internal field renames must not change the public wire contract.
-    assert completion.model_dump(
-        mode="json",
-        by_alias=True,
-    )["result"] == {"primeCount": 4}
+    assert completion.model_dump(mode="json", by_alias=True)["result"] == {"primeCount": 4}
 
 
 def test_executor_bug_is_logged_and_reported_as_permanent_failure(records):
@@ -82,10 +67,7 @@ def test_executor_bug_is_logged_and_reported_as_permanent_failure(records):
         def post(self, path, body):
             sent.append(body)
 
-    worker = Worker(
-        "unused",
-        client=Client(),
-    )
+    worker = Worker("unused", client=Client())
 
     future = Future()
 
@@ -95,29 +77,16 @@ def test_executor_bug_is_logged_and_reported_as_permanent_failure(records):
         except LookupError as exc:
             future.set_exception(exc)
 
-        slot = Slot(
-            {
-                "attemptId": "attempt",
-                "taskId": "task",
-                "payload": {},
-            },
-            future=future,
-        )
+        slot = Slot({"attemptId": "attempt", "taskId": "task", "payload": {}}, future=future)
 
-        worker._advance(
-            "attempt",
-            slot,
-        )
+        worker._advance("attempt", slot)
 
         # Internal failures become a stable protocol-level execution error.
         assert sent == [
             {
                 "workerId": worker.id,
                 "outcome": "FAILED",
-                "error": {
-                    "code": "EXECUTION_ERROR",
-                    "message": "Workload execution failed",
-                },
+                "error": {"code": "EXECUTION_ERROR", "message": "Workload execution failed"},
             }
         ]
 
@@ -182,16 +151,7 @@ def test_uncooperative_thread_causes_real_bounded_process_exit():
         """
     )
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            program,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=15)
 
     # A non-cooperative workload must not keep the process alive indefinitely.
     assert result.returncode == 2
@@ -200,20 +160,10 @@ def test_uncooperative_thread_causes_real_bounded_process_exit():
 
 
 @pytest.mark.integration
-def test_unexpected_http_error_logs_traceback_without_exposing_it(
-    db,
-    dsn,
-    records,
-):
-    app = create_app(
-        "api",
-        dsn,
-    )
+def test_unexpected_http_error_logs_traceback_without_exposing_it(db, dsn, records):
+    app = create_app("api", dsn)
 
-    with TestClient(
-        app,
-        raise_server_exceptions=False,
-    ) as client:
+    with TestClient(app, raise_server_exceptions=False) as client:
         until(lambda: client.get("/health/ready").status_code == 200)
 
         def broken_job(_):
@@ -242,12 +192,7 @@ def test_unexpected_http_error_logs_traceback_without_exposing_it(
 
 
 @pytest.mark.integration
-def test_recovery_bug_withdraws_readiness_and_stops_retrying(
-    db,
-    dsn,
-    monkeypatch,
-    records,
-):
+def test_recovery_bug_withdraws_readiness_and_stops_retrying(db, dsn, monkeypatch, records):
     release = Event()
     original = Recovery.sweep
     calls = []
@@ -262,17 +207,9 @@ def test_recovery_bug_withdraws_readiness_and_stops_retrying(
 
         raise RuntimeError("invariant failure")
 
-    monkeypatch.setattr(
-        Recovery,
-        "sweep",
-        broken_sweep,
-    )
+    monkeypatch.setattr(Recovery, "sweep", broken_sweep)
 
-    app = create_app(
-        "scheduler",
-        dsn,
-        Settings(recovery_interval_ms=20),
-    )
+    app = create_app("scheduler", dsn, Settings(recovery_interval_ms=20))
 
     try:
         with TestClient(app) as client:
@@ -289,11 +226,7 @@ def test_recovery_bug_withdraws_readiness_and_stops_retrying(
             # Scheduler operations are rejected while readiness is withdrawn.
             assert (
                 client.post(
-                    "/internal/v1/claims",
-                    json={
-                        "workerId": str(uuid4()),
-                        "claimRequestId": str(uuid4()),
-                    },
+                    "/internal/v1/claims", json={"workerId": str(uuid4()), "claimRequestId": str(uuid4())}
                 ).status_code
                 == 503
             )
@@ -316,11 +249,7 @@ def test_recovery_bug_withdraws_readiness_and_stops_retrying(
 
 
 @pytest.mark.integration
-def test_checksum_failure_is_fatal_at_startup(
-    db,
-    dsn,
-    records,
-):
+def test_checksum_failure_is_fatal_at_startup(db, dsn, records):
     original = db.run(
         lambda c: c.execute(
             """
@@ -345,16 +274,10 @@ def test_checksum_failure_is_fatal_at_startup(
         )
 
         # A modified historical migration is a fatal startup error.
-        with pytest.raises(
-            RuntimeError,
-            match="checksum mismatch",
-        ):
+        with pytest.raises(RuntimeError, match="checksum mismatch"):
             migrate(dsn)
 
-        app = create_app(
-            "api",
-            dsn,
-        )
+        app = create_app("api", dsn)
 
         with TestClient(app) as client:
             until(lambda: any("startup_fatal_error" in record.message for record in records.records))

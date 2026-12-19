@@ -19,14 +19,7 @@ def test_showcase_with_shared_worker_processes(cluster, db):
     eventually(lambda: db.run(lambda c: c.execute("SELECT count(*) AS n FROM workers").fetchone())["n"] == 3)
 
     result = subprocess.run(
-        [
-            sys.executable,
-            "demos/showcase.py",
-            "--api",
-            cluster.api_url,
-            "--timeout",
-            "60",
-        ],
+        [sys.executable, "demos/showcase.py", "--api", cluster.api_url, "--timeout", "60"],
         cwd=cluster.root,
         capture_output=True,
         text=True,
@@ -79,11 +72,7 @@ def test_http_rejects_mismatched_completion(cluster):
         {
             "name": "sum",
             "taskCount": 1,
-            "payload": {
-                "operation": "RANGE_SUM",
-                "fromInclusive": 1,
-                "toExclusive": 101,
-            },
+            "payload": {"operation": "RANGE_SUM", "fromInclusive": 1, "toExclusive": 101},
         },
         "mismatch",
     )
@@ -92,47 +81,23 @@ def test_http_rejects_mismatched_completion(cluster):
 
     client.post(
         "/internal/v1/workers/register",
-        {
-            "workerId": worker,
-            "hostname": "test",
-            "version": "1",
-            "capacity": 1,
-        },
+        {"workerId": worker, "hostname": "test", "version": "1", "capacity": 1},
     )
 
-    assignment = client.post(
-        "/internal/v1/claims",
-        {
-            "workerId": worker,
-            "claimRequestId": str(uuid4()),
-        },
-    )
+    assignment = client.post("/internal/v1/claims", {"workerId": worker, "claimRequestId": str(uuid4())})
 
     path = f"/internal/v1/attempts/{assignment['attemptId']}"
 
-    client.post(
-        path + "/start",
-        {"workerId": worker},
-    )
+    client.post(path + "/start", {"workerId": worker})
 
     # A completion result must match the workload assigned to the task.
     with pytest.raises(RemoteError) as error:
         client.post(
-            path + "/completion",
-            {
-                "workerId": worker,
-                "outcome": "SUCCEEDED",
-                "result": {"primeCount": 1},
-            },
+            path + "/completion", {"workerId": worker, "outcome": "SUCCEEDED", "result": {"primeCount": 1}}
         )
 
     assert error.value.status == 400 and error.value.code == "INVALID_RESULT"
 
     client.post(
-        path + "/completion",
-        {
-            "workerId": worker,
-            "outcome": "SUCCEEDED",
-            "result": {"rangeSum": 5050},
-        },
+        path + "/completion", {"workerId": worker, "outcome": "SUCCEEDED", "result": {"rangeSum": 5050}}
     )

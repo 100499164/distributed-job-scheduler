@@ -13,22 +13,12 @@ class AmbiguousClient:
         if len(self.keys) == 1:
             raise URLError("lost response")
 
-        return {
-            "attemptId": "same",
-            "taskId": "task",
-            "payload": {
-                "fromInclusive": 2,
-                "toExclusive": 100,
-            },
-        }
+        return {"attemptId": "same", "taskId": "task", "payload": {"fromInclusive": 2, "toExclusive": 100}}
 
 
 def test_ambiguous_claim_holds_slot_and_reuses_key():
     client = AmbiguousClient()
-    worker = Worker(
-        "unused",
-        client=client,
-    )
+    worker = Worker("unused", client=client)
 
     try:
         try:
@@ -78,45 +68,23 @@ def test_generic_worker_reports_defensive_errors():
             self.completions.append(body)
 
     client = CapturingClient()
-    worker = Worker(
-        "unused",
-        client=client,
-    )
+    worker = Worker("unused", client=client)
 
     try:
         for payload, code in [
-            (
-                {"operation": "UNKNOWN"},
-                "UNSUPPORTED_OPERATION",
-            ),
-            (
-                {"operation": "RANGE_SUM"},
-                "INVALID_PAYLOAD",
-            ),
+            ({"operation": "UNKNOWN"}, "UNSUPPORTED_OPERATION"),
+            ({"operation": "RANGE_SUM"}, "INVALID_PAYLOAD"),
         ]:
             future = Future()
 
             try:
                 execute(payload)
-            except (
-                ValueError,
-                ValidationError,
-            ) as exc:
+            except (ValueError, ValidationError) as exc:
                 future.set_exception(exc)
 
-            slot = Slot(
-                {
-                    "attemptId": "attempt",
-                    "taskId": "task",
-                    "payload": payload,
-                },
-                future=future,
-            )
+            slot = Slot({"attemptId": "attempt", "taskId": "task", "payload": payload}, future=future)
 
-            worker._advance(
-                "attempt",
-                slot,
-            )
+            worker._advance("attempt", slot)
 
             # Worker-side validation errors are translated into protocol errors.
             assert client.completions[-1]["error"]["code"] == code
@@ -127,10 +95,7 @@ def test_generic_worker_reports_defensive_errors():
 
 def test_draining_resolves_existing_ambiguous_claim_but_never_starts_new_one():
     client = AmbiguousClient()
-    worker = Worker(
-        "unused",
-        client=client,
-    )
+    worker = Worker("unused", client=client)
 
     try:
         try:

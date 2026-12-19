@@ -5,53 +5,31 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from scheduler.control_plane.domain import (
-    retry_state,
-    session_valid,
-    transition,
-)
+from scheduler.control_plane.domain import retry_state, session_valid, transition
 from scheduler.control_plane.scheduling import Scheduler, db_now
 from scheduler.observability import event
 from scheduler.persistence.database import Row
 
 
 class Recovery:
-    def __init__(
-        self,
-        scheduler: Scheduler,
-        stop: Event | None = None,
-    ) -> None:
+    def __init__(self, scheduler: Scheduler, stop: Event | None = None) -> None:
         self.scheduler = scheduler
         self.stop = stop
         self.db = scheduler.db
         self.settings = scheduler.settings
 
-    def offline(
-        self,
-        worker_id: UUID,
-    ) -> bool:
-        def transaction(
-            c: Connection[Row],
-        ) -> bool:
+    def offline(self, worker_id: UUID) -> bool:
+        def transaction(c: Connection[Row]) -> bool:
             # Lock and reload the worker before deciding whether it is dead.
-            worker = self.scheduler._worker(
-                c,
-                worker_id,
-            )
+            worker = self.scheduler._worker(c, worker_id)
 
             now = db_now(c)
 
             # A worker is only marked offline once its heartbeat has really expired.
             if worker["status"] == "ONLINE" and not session_valid(
-                worker,
-                now,
-                self.settings.worker_timeout_ms,
+                worker, now, self.settings.worker_timeout_ms
             ):
-                transition(
-                    "worker",
-                    "ONLINE",
-                    "OFFLINE",
-                )
+                transition("worker", "ONLINE", "OFFLINE")
 
                 c.execute(
                     """
@@ -59,10 +37,7 @@ class Recovery:
                     SET status='OFFLINE', offline_at=%s
                     WHERE id=%s
                     """,
-                    (
-                        now,
-                        worker_id,
-                    ),
+                    (now, worker_id),
                 )
 
                 return True
@@ -82,45 +57,24 @@ class Recovery:
 
         return changed
 
-    def expire(
-        self,
-        attempt_id: UUID,
-    ) -> Row | None:
+    def expire(self, attempt_id: UUID) -> Row | None:
         # Jitter avoids every retry becoming ready at exactly the same time.
-        jitter = random.uniform(
-            0.8,
-            1.2,
-        )
+        jitter = random.uniform(0.8, 1.2)
 
-        def transaction(
-            c: Connection[Row],
-        ) -> Row | None:
+        def transaction(c: Connection[Row]) -> Row | None:
             # Reload the full ownership chain before expiring anything.
-            worker, task, attempt = self.scheduler._attempt(
-                c,
-                attempt_id,
-            )
+            worker, task, attempt = self.scheduler._attempt(c, attempt_id)
 
             # Finished attempts are no longer recovery candidates.
-            if attempt["status"] not in (
-                "ASSIGNED",
-                "RUNNING",
-            ):
+            if attempt["status"] not in ("ASSIGNED", "RUNNING"):
                 return None
 
-            job = self.scheduler._job(
-                c,
-                task["job_id"],
-            )
+            job = self.scheduler._job(c, task["job_id"])
 
             now = db_now(c)
 
             # Worker loss takes priority over lease/deadline expiration.
-            if not session_valid(
-                worker,
-                now,
-                self.settings.worker_timeout_ms,
-            ):
+            if not session_valid(worker, now, self.settings.worker_timeout_ms):
                 reason = "WORKER_LOST"
 
             elif attempt["execution_deadline_at"] is not None and now >= attempt["execution_deadline_at"]:
@@ -137,18 +91,10 @@ class Recovery:
             if task["status"] != attempt["status"]:
                 raise RuntimeError("Active task/attempt invariant violation")
 
-            transition(
-                "attempt",
-                attempt["status"],
-                "EXPIRED",
-            )
+            transition("attempt", attempt["status"], "EXPIRED")
 
             # Decide whether this task should retry or fail permanently.
-            state = retry_state(
-                task["attempt_count"],
-                task["max_retries"],
-                reason,
-            )
+            state = retry_state(task["attempt_count"], task["max_retries"], reason)
 
             c.execute(
                 """
@@ -158,28 +104,13 @@ class Recovery:
                     error_code=%s
                 WHERE id=%s
                 """,
-                (
-                    now,
-                    reason,
-                    attempt_id,
-                ),
+                (now, reason, attempt_id),
             )
 
             # Update the task and job consistently with the expired attempt.
-            self.scheduler._finish_task(
-                c,
-                task,
-                job,
-                now,
-                state,
-                reason,
-                jitter,
-            )
+            self.scheduler._finish_task(c, task, job, now, state, reason, jitter)
 
-            self.scheduler.hook(
-                "recovery_before_commit",
-                c,
-            )
+            self.scheduler.hook("recovery_before_commit", c)
 
             return {
                 "worker_id": worker["id"],
@@ -200,10 +131,7 @@ class Recovery:
             if result["new_state"] == "RETRY_WAIT":
                 self.scheduler.metrics.retries.inc()
 
-            event(
-                "attempt_expired",
-                **result,
-            )
+            event("attempt_expired", **result)
 
         return result
 
@@ -282,11 +210,7 @@ class Recovery:
             )
 
             for row in corrupt:
-                event(
-                    "invariant_violation",
-                    task_id=row["id"],
-                    reason="ACTIVE_TASK_WITHOUT_ACTIVE_ATTEMPT",
-                )
+                event("invariant_violation", task_id=row["id"], reason="ACTIVE_TASK_WITHOUT_ACTIVE_ATTEMPT")
 
         finally:
             # Record sweep duration even if recovery exits early or fails.

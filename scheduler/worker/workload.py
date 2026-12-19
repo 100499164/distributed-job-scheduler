@@ -1,23 +1,14 @@
 from collections.abc import Callable, Mapping
 from math import isqrt
 
-from scheduler.protocol.models import (
-    MonteCarloPayload,
-    Payload,
-    PrimePayload,
-    RangeSumPayload,
-)
+from scheduler.protocol.models import MonteCarloPayload, Payload, PrimePayload, RangeSumPayload
 
 
 class Cancelled(Exception):
     pass
 
 
-def prime_count(
-    start: int,
-    end: int,
-    cancelled: Callable[[], bool] = lambda: False,
-) -> int:
+def prime_count(start: int, end: int, cancelled: Callable[[], bool] = lambda: False) -> int:
     """Count primes in a range, checking periodically for cancellation."""
     if not 2 <= start < end <= 1_000_000_000:
         raise ValueError("Invalid PRIME_COUNT interval")
@@ -47,25 +38,13 @@ def prime_count(
     return count
 
 
-def execute_prime(
-    payload: Payload,
-    cancelled: Callable[[], bool],
-) -> dict[str, int]:
+def execute_prime(payload: Payload, cancelled: Callable[[], bool]) -> dict[str, int]:
     assert isinstance(payload, PrimePayload)
 
-    return {
-        "primeCount": prime_count(
-            payload.from_inclusive,
-            payload.to_exclusive,
-            cancelled,
-        )
-    }
+    return {"primeCount": prime_count(payload.from_inclusive, payload.to_exclusive, cancelled)}
 
 
-def execute_sum(
-    payload: Payload,
-    cancelled: Callable[[], bool],
-) -> dict[str, int]:
+def execute_sum(payload: Payload, cancelled: Callable[[], bool]) -> dict[str, int]:
     assert isinstance(payload, RangeSumPayload)
 
     if cancelled():
@@ -77,10 +56,7 @@ def execute_sum(
     return {"rangeSum": (count * (payload.from_inclusive + payload.to_exclusive - 1) // 2)}
 
 
-def execute_monte_carlo(
-    payload: Payload,
-    cancelled: Callable[[], bool],
-) -> dict[str, int]:
+def execute_monte_carlo(payload: Payload, cancelled: Callable[[], bool]) -> dict[str, int]:
     assert isinstance(payload, MonteCarloPayload)
 
     from random import Random
@@ -100,23 +76,13 @@ def execute_monte_carlo(
     if cancelled():
         raise Cancelled()
 
-    return {
-        "samples": payload.samples,
-        "insideCircle": inside,
-    }
+    return {"samples": payload.samples, "insideCircle": inside}
 
 
-EXECUTORS = {
-    "PRIME_COUNT": execute_prime,
-    "RANGE_SUM": execute_sum,
-    "MONTE_CARLO_PI": execute_monte_carlo,
-}
+EXECUTORS = {"PRIME_COUNT": execute_prime, "RANGE_SUM": execute_sum, "MONTE_CARLO_PI": execute_monte_carlo}
 
 
-def execute(
-    payload: Mapping[str, object],
-    cancelled: Callable[[], bool] = lambda: False,
-) -> dict[str, int]:
+def execute(payload: Mapping[str, object], cancelled: Callable[[], bool] = lambda: False) -> dict[str, int]:
     """Validate a payload, execute its workload and validate the result."""
     from scheduler.workloads.catalog import UnsupportedOperation, workload
 

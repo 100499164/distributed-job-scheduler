@@ -17,10 +17,7 @@ def dsn():
         from testcontainers.community.postgres import PostgresContainer
 
         with PostgresContainer("postgres:17.6-alpine3.22") as postgres:
-            yield postgres.get_connection_url().replace(
-                "postgresql+psycopg2://",
-                "postgresql://",
-            )
+            yield postgres.get_connection_url().replace("postgresql+psycopg2://", "postgresql://")
 
 
 @pytest.fixture

@@ -24,10 +24,7 @@ def audit_routing(api, job_ids):
                 worker = call(api, "/v1/workers/" + attempt["workerId"])
                 operation = task["payload"]["operation"]
 
-                require(
-                    operation in worker["supportedOperations"],
-                    "Incompatible routing detected",
-                )
+                require(operation in worker["supportedOperations"], "Incompatible routing detected")
 
                 row = {
                     "jobId": job_id,
@@ -50,62 +47,29 @@ def audit_routing(api, job_ids):
 
 def recovery(api, compose):
     # Only prime and pi workers exist initially so the later generalist is observable.
-    payload = {
-        "operation": "MONTE_CARLO_PI",
-        "samples": 50_000_000,
-        "seed": 123456,
-    }
+    payload = {"operation": "MONTE_CARLO_PI", "samples": 50_000_000, "seed": 123456}
 
     job = call(
-        api,
-        "/v1/jobs",
-        {
-            "name": "capability-recovery",
-            "taskCount": 1,
-            "payload": payload,
-        },
-        str(uuid4()),
+        api, "/v1/jobs", {"name": "capability-recovery", "taskCount": 1, "payload": payload}, str(uuid4())
     )
 
-    task = page_all(
-        api,
-        f"/v1/jobs/{job['id']}/tasks",
-    )[0]
+    task = page_all(api, f"/v1/jobs/{job['id']}/tasks")[0]
 
     def history():
-        return call(
-            api,
-            f"/v1/tasks/{task['id']}/attempts",
-        )["items"]
+        return call(api, f"/v1/tasks/{task['id']}/attempts")["items"]
 
     old = wait_for(
-        lambda: next(
-            (attempt for attempt in history() if attempt["status"] == "RUNNING"),
-            None,
-        ),
+        lambda: next((attempt for attempt in history() if attempt["status"] == "RUNNING"), None),
         description="pi worker RUNNING",
     )
 
-    worker = call(
-        api,
-        "/v1/workers/" + old["workerId"],
-    )
+    worker = call(api, "/v1/workers/" + old["workerId"])
 
-    require(
-        worker["supportedOperations"] == ["MONTE_CARLO_PI"],
-        "Expected the dedicated pi worker",
-    )
+    require(worker["supportedOperations"] == ["MONTE_CARLO_PI"], "Expected the dedicated pi worker")
 
-    print(
-        "Original attempt: " + json.dumps(old),
-        flush=True,
-    )
+    print("Original attempt: " + json.dumps(old), flush=True)
 
-    kill_registered_worker(
-        old["workerId"],
-        compose,
-        "worker-pi",
-    )
+    kill_registered_worker(old["workerId"], compose, "worker-pi")
 
     expired = wait_for(
         lambda: next(
@@ -119,65 +83,35 @@ def recovery(api, compose):
         description="expired pi attempt",
     )
 
-    waiting = call(
-        api,
-        f"/v1/tasks/{task['id']}",
-    )
+    waiting = call(api, f"/v1/tasks/{task['id']}")
 
-    require(
-        waiting["status"] == "RETRY_WAIT",
-        "Expected retry waiting without compatible workers",
-    )
-    require(
-        waiting["payload"] == task["payload"],
-        "Retry changed samples/seed",
-    )
+    require(waiting["status"] == "RETRY_WAIT", "Expected retry waiting without compatible workers")
+    require(waiting["payload"] == task["payload"], "Retry changed samples/seed")
 
-    print(
-        "After death: EXPIRED; task RETRY_WAIT, prime worker cannot receive it.",
-        flush=True,
-    )
+    print("After death: EXPIRED; task RETRY_WAIT, prime worker cannot receive it.", flush=True)
 
     # Add a compatible generalist only after the retry is already waiting.
-    compose(
-        "up",
-        "-d",
-        "--wait",
-        "worker-general",
-    )
+    compose("up", "-d", "--wait", "worker-general")
 
     new = wait_for(
         lambda: next(
-            (attempt for attempt in history() if attempt["attemptNumber"] > old["attemptNumber"]),
-            None,
+            (attempt for attempt in history() if attempt["attemptNumber"] > old["attemptNumber"]), None
         ),
         description="generalist assignment",
     )
 
-    require(
-        new["workerId"] != old["workerId"],
-        "Retry did not change worker",
-    )
+    require(new["workerId"] != old["workerId"], "Retry did not change worker")
 
-    replacement = call(
-        api,
-        "/v1/workers/" + new["workerId"],
-    )
+    replacement = call(api, "/v1/workers/" + new["workerId"])
 
     require(
         set(replacement["supportedOperations"]) == {"PRIME_COUNT", "RANGE_SUM", "MONTE_CARLO_PI"},
         "Expected generalist",
     )
 
-    print(
-        "Replacement attempt: " + json.dumps(new),
-        flush=True,
-    )
+    print("Replacement attempt: " + json.dumps(new), flush=True)
 
-    final = terminal(
-        api,
-        job["id"],
-    )
+    final = terminal(api, job["id"])
     result = final["result"]
 
     require(
@@ -191,34 +125,17 @@ def recovery(api, compose):
         "Invalid pi estimate",
     )
 
-    after = call(
-        api,
-        f"/v1/tasks/{task['id']}",
-    )
+    after = call(api, f"/v1/tasks/{task['id']}")
+
+    require(after["payload"] == task["payload"], "Retry payload changed")
 
     require(
-        after["payload"] == task["payload"],
-        "Retry payload changed",
-    )
-
-    require(
-        after["result"]
-        == {
-            "samples": result["samples"],
-            "insideCircle": result["insideCircle"],
-        },
+        after["result"] == {"samples": result["samples"], "insideCircle": result["insideCircle"]},
         "Canonical reduction mismatch",
     )
 
     # A stale completion from the dead specialist must not change canonical state.
-    stale = reject_stale_completion(
-        old,
-        {
-            "samples": task["payload"]["samples"],
-            "insideCircle": 0,
-        },
-        compose,
-    )
+    stale = reject_stale_completion(old, {"samples": task["payload"]["samples"], "insideCircle": 0}, compose)
 
     require(
         history()[0]["status"] == "EXPIRED" and call(api, "/v1/jobs/" + job["id"])["result"] == result,
@@ -241,77 +158,28 @@ def recovery(api, compose):
 
 
 def run(api, compose):
-    recovered = recovery(
-        api,
-        compose,
-    )
+    recovered = recovery(api, compose)
 
-    compose(
-        "up",
-        "-d",
-        "--wait",
-        "worker-pi",
-    )
+    compose("up", "-d", "--wait", "worker-pi")
 
-    print(
-        "Mixed routing across prime, pi and generalist workers:",
-        flush=True,
-    )
+    print("Mixed routing across prime, pi and generalist workers:", flush=True)
 
     # Keep the task-by-task routing table short enough to present live.
-    cases = [
-        {
-            **case,
-            "taskCount": 4,
-        }
-        for case in CASES
-    ]
+    cases = [{**case, "taskCount": 4} for case in CASES]
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = list(
-            pool.map(
-                lambda case: call(
-                    api,
-                    "/v1/jobs",
-                    case,
-                    str(uuid4()),
-                ),
-                cases,
-            )
-        )
+        jobs = list(pool.map(lambda case: call(api, "/v1/jobs", case, str(uuid4())), cases))
 
-    finals = [
-        terminal(
-            api,
-            job["id"],
-        )
-        for job in jobs
-    ]
+    finals = [terminal(api, job["id"]) for job in jobs]
 
     for case, job in zip(cases, finals):
-        verify(
-            case,
-            job,
-            page_all(
-                api,
-                f"/v1/jobs/{job['id']}/tasks",
-            ),
-        )
+        verify(case, job, page_all(api, f"/v1/jobs/{job['id']}/tasks"))
 
-    routing = audit_routing(
-        api,
-        [
-            recovered["job"]["id"],
-            *[job["id"] for job in jobs],
-        ],
-    )
+    routing = audit_routing(api, [recovered["job"]["id"], *[job["id"] for job in jobs]])
 
     fair = run_fairness(api)
 
-    print(
-        "Capabilities, compatible recovery and fairness verified.",
-        flush=True,
-    )
+    print("Capabilities, compatible recovery and fairness verified.", flush=True)
 
     return {
         "verified": True,
@@ -324,16 +192,8 @@ def run(api, compose):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=8082,
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=Path("verification/capability-showcase.json"),
-    )
+    parser.add_argument("--port", type=int, default=8082)
+    parser.add_argument("--output", type=Path, default=Path("verification/capability-showcase.json"))
 
     args = parser.parse_args()
 
@@ -365,47 +225,20 @@ def main():
             text=True,
         )
 
-    print(
-        f"Isolated demo project {project}, API http://127.0.0.1:{args.port}",
-        flush=True,
-    )
+    print(f"Isolated demo project {project}, API http://127.0.0.1:{args.port}", flush=True)
 
     try:
-        compose(
-            "up",
-            "--build",
-            "-d",
-            "--wait",
-            "api",
-            "scheduler",
-            "worker-prime",
-            "worker-pi",
-        )
+        compose("up", "--build", "-d", "--wait", "api", "scheduler", "worker-prime", "worker-pi")
 
-        result = run(
-            f"http://127.0.0.1:{args.port}",
-            compose,
-        )
+        result = run(f"http://127.0.0.1:{args.port}", compose)
 
-        args.output.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
+        args.output.parent.mkdir(parents=True, exist_ok=True)
 
-        args.output.write_text(
-            json.dumps(
-                result,
-                indent=2,
-            )
-        )
+        args.output.write_text(json.dumps(result, indent=2))
 
     finally:
         # The unique Compose project name keeps cleanup scoped to this run.
-        compose(
-            "down",
-            "--volumes",
-            "--remove-orphans",
-        )
+        compose("down", "--volumes", "--remove-orphans")
 
 
 if __name__ == "__main__":
