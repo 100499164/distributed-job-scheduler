@@ -6,8 +6,8 @@ import sys
 import pytest
 from conftest import eventually
 
-from demos.demo import call
 from scheduler.worker.runtime import Client, RemoteError
+from tools.client import call
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
 

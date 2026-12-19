@@ -52,6 +52,7 @@ split-on-trailing-comma = false
 [tool.ruff.lint.per-file-ignores]
 # Executable scripts first add the checkout root to sys.path.
 "benchmarks/*.py" = ["E402"]
+"demos/*.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.12"

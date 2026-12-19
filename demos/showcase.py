@@ -3,12 +3,16 @@
 import argparse
 import json
 import math
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from demo import call, sequential
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools.client import call, page_all, require, sequential
 
 CASES = [
     {
@@ -27,23 +31,6 @@ CASES = [
         "payload": {"operation": "MONTE_CARLO_PI", "samples": 1_000_000, "seed": 123456},
     },
 ]
-
-
-def page_all(api, path):
-    items, cursor = [], None
-
-    while True:
-        page = call(api, path + "?limit=200" + ("&cursor=" + cursor if cursor else ""))
-        items.extend(page["items"])
-        cursor = page["nextCursor"]
-
-        if not cursor:
-            return items
-
-
-def require(condition, message):
-    if not condition:
-        raise RuntimeError(message)
 
 
 def verify(case, job, tasks):

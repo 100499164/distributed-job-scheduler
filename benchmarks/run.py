@@ -13,29 +13,9 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demos"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from demo import call
-
-
-def percentile(values, fraction):
-    values = sorted(values)
-    index = (len(values) - 1) * fraction
-    lo = int(index)
-
-    return values[lo] + (values[min(lo + 1, len(values) - 1)] - values[lo]) * (index - lo)
-
-
-def page_all(api, path):
-    items, cursor = [], None
-
-    while True:
-        page = call(api, path + "?limit=200" + ("&cursor=" + cursor if cursor else ""))
-        items.extend(page["items"])
-        cursor = page["nextCursor"]
-
-        if not cursor:
-            return items
+from tools.client import call, page_all, write_json
 
 
 def run_job(api, end, count, timeout=600):
@@ -147,7 +127,7 @@ def main():
 
     metadata["dependencyLock"] = (root / "requirements.lock").read_text()
 
-    (args.output / "metadata.json").write_text(json.dumps(metadata, indent=2))
+    write_json(args.output / "metadata.json", metadata)
 
     summary = []
 
@@ -182,7 +162,7 @@ def main():
 
                 target = args.output / f"tasks-{count}-workers-{workers}-run-{repetition}.json"
 
-                target.write_text(json.dumps(result, indent=2))
+                write_json(target, result)
 
                 logs = subprocess.check_output(
                     [
@@ -220,7 +200,7 @@ def main():
 
             print(json.dumps(row), flush=True)
 
-    (args.output / "summary.json").write_text(json.dumps(summary, indent=2))
+    write_json(args.output / "summary.json", summary)
 
 
 if __name__ == "__main__":

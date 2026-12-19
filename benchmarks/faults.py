@@ -8,14 +8,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-sys.path.insert(0, str(ROOT / "demos"))
-sys.path.insert(0, str(ROOT / "benchmarks"))
-
-from demo import sequential
-from fault_tools import docker, kill_registered_worker, reject_stale_completion
-from run import call, page_all
+from demos.fault_tools import docker, kill_registered_worker, reject_stale_completion
+from tools.client import call, page_all, sequential, write_json
 
 
 def main():
@@ -154,9 +150,7 @@ def main():
 
             print("Attempt history: " + json.dumps(history), flush=True)
 
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-
-            args.output.write_text(json.dumps(output, indent=2))
+            write_json(args.output, output)
 
             return
 

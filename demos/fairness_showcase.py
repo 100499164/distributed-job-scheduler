@@ -1,25 +1,13 @@
 """Show a later small job getting capacity before an older large job finishes."""
 
 import argparse
-import json
-import time
+import sys
 from pathlib import Path
 from uuid import uuid4
 
-from demo import call, sequential
-from showcase import page_all, require
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-def wait_for(predicate, timeout=120, description="condition"):
-    deadline = time.monotonic() + timeout
-
-    while time.monotonic() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(0.1)
-
-    raise TimeoutError(f"Deadline exceeded waiting for {description}")
+from tools.client import call, page_all, require, sequential, wait_for, write_json
 
 
 def terminal(api, job_id, timeout=120):
@@ -111,9 +99,7 @@ def main():
 
     result = run_fairness(args.api, args.end, args.tasks, args.timeout)
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-
-    args.output.write_text(json.dumps(result, indent=2))
+    write_json(args.output, result)
 
 
 if __name__ == "__main__":

@@ -2,37 +2,14 @@
 
 import argparse
 import json
+import sys
 import time
-from urllib.request import Request, urlopen
+from pathlib import Path
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def call(base, path, body=None, key=None):
-    headers = {"Content-Type": "application/json"}
-
-    if key:
-        headers["Idempotency-Key"] = key
-
-    request = Request(
-        base + path,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers=headers,
-        method="POST" if body is not None else "GET",
-    )
-
-    with urlopen(request, timeout=10) as response:
-        return json.load(response)
-
-
-def sequential(end):
-    sieve = bytearray(b"\x01") * end
-    sieve[:2] = b"\x00\x00"
-
-    for n in range(2, int(end**0.5) + 1):
-        if sieve[n]:
-            sieve[n * n : end : n] = b"\x00" * len(range(n * n, end, n))
-
-    return sum(sieve)
+from tools.client import call, sequential
 
 
 def main():

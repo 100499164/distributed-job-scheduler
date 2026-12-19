@@ -5,9 +5,9 @@ import pytest
 from conftest import eventually
 from test_faults import FAST, DropOnce
 
-from demos.demo import call
 from scheduler.worker.runtime import Worker
 from scheduler.worker.workload import Cancelled
+from tools.client import call
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
 

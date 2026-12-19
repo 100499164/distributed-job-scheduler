@@ -9,10 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
-from demo import call
-from fairness_showcase import run_fairness, terminal, wait_for
+from fairness_showcase import run_fairness, terminal
 from fault_tools import ROOT, kill_registered_worker, reject_stale_completion
-from showcase import CASES, page_all, require, verify
+from showcase import CASES, verify
+
+from tools.client import call, page_all, require, wait_for, write_json
 
 
 def audit_routing(api, job_ids):
@@ -232,9 +233,7 @@ def main():
 
         result = run(f"http://127.0.0.1:{args.port}", compose)
 
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-
-        args.output.write_text(json.dumps(result, indent=2))
+        write_json(args.output, result)
 
     finally:
         # The unique Compose project name keeps cleanup scoped to this run.

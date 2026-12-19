@@ -1,7 +1,6 @@
 """Measure control-plane overhead without benchmarking prime computation."""
 
 import argparse
-import json
 import statistics
 import sys
 import time
@@ -11,13 +10,8 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from run import percentile
-
 from scheduler.worker.runtime import Client
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demos"))
-
-from demo import call
+from tools.client import call, percentile, write_json
 
 
 def main():
@@ -113,9 +107,7 @@ def main():
             "p99": percentile(values, 0.99),
         }
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-
-    args.output.write_text(json.dumps(output, indent=2))
+    write_json(args.output, output)
 
 
 if __name__ == "__main__":
