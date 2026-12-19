@@ -4,6 +4,8 @@ services:
   api:
     ports: !override ["127.0.0.1:${CAPABILITY_DEMO_PORT:-8082}:8080"]
   scheduler:
+    # Not needed here, and it would collide with a normal deployment on the same host.
+    ports: !reset []
     environment:
       POLL_INTERVAL_MS: 100
       HEARTBEAT_INTERVAL_MS: 500
