@@ -11,17 +11,10 @@ from scheduler.config import Settings
 from scheduler.control_plane.domain import Conflict, fingerprint
 from scheduler.persistence.database import Database, Hook, Row
 from scheduler.protocol.models import CreateJob, camel
-from scheduler.workloads.catalog import partitions, workload
+from scheduler.workloads.catalog import partitions
 
 
 def wire(row: Row) -> Row:
-    row = dict(row)
-
-    if "_task_results" in row:
-        results = row.pop("_task_results")
-
-        row["result"] = workload(row["operation"]).reduce(results) if row["status"] == "COMPLETED" else None
-
     return {camel(k): v for k, v in row.items()}
 
 
@@ -65,18 +58,7 @@ SELECT
     j.created_at,
     j.started_at,
     j.finished_at,
-    CASE
-        WHEN j.status = 'COMPLETED' THEN (
-            SELECT jsonb_agg(a.result)
-            FROM tasks t
-            JOIN task_attempts a
-                ON a.task_id = t.id
-                AND a.status = 'SUCCEEDED'
-            WHERE t.job_id = j.id
-                AND t.status = 'COMPLETED'
-        )
-        ELSE NULL
-    END AS _task_results
+    j.result
 FROM jobs j
 """
 
@@ -225,6 +207,9 @@ class Jobs:
     def worker(self, worker_id: UUID) -> Row:
         return self._one(WORKER_SELECT + " WHERE w.id=%s GROUP BY w.id", (worker_id,))
 
+    def _exists(self, query: str, identity: UUID) -> None:
+        self._one(query, (identity,))
+
     def _one(self, query: str, params: Sequence[object]) -> Row:
         row = self.db.run(lambda c: c.execute(query, params).fetchone())
 
@@ -265,7 +250,7 @@ class Jobs:
         )
 
     def list_tasks(self, job_id: UUID, limit: int, cursor: str | None = None) -> Row:
-        self.job(job_id)
+        self._exists("SELECT 1 FROM jobs WHERE id=%s", job_id)
 
         kind = "tasks:" + str(job_id)
 
@@ -288,7 +273,7 @@ class Jobs:
         )
 
     def attempts(self, task_id: UUID) -> Row:
-        self.task(task_id)
+        self._exists("SELECT 1 FROM tasks WHERE id=%s", task_id)
 
         rows = self.db.run(
             lambda c: c.execute(

@@ -54,4 +54,8 @@ def test_schema_constraints_and_readiness(db, dsn):
     names = {row["indexname"] for row in indexes}
 
     # Critical correctness and scheduling indexes must exist.
-    assert {"attempts_one_active_per_task", "attempts_one_success_per_task", "tasks_eligible"} <= names
+    assert {
+        "attempts_one_active_per_task",
+        "attempts_one_success_per_task",
+        "tasks_eligible_per_job",
+    } <= names

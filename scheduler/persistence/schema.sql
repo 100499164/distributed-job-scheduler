@@ -53,6 +53,16 @@ CREATE TABLE jobs (
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
 
+    last_assigned_at TIMESTAMPTZ,
+    result JSONB,
+
+    CONSTRAINT jobs_result
+        CHECK (
+            (status = 'COMPLETED')
+            =
+            (result IS NOT NULL)
+        ),
+
     CONSTRAINT jobs_counter_bound
         CHECK (
             completed_tasks + failed_tasks <= task_count
@@ -381,15 +391,6 @@ CREATE UNIQUE INDEX attempts_one_success_per_task
     WHERE status = 'SUCCEEDED';
 
 
-CREATE INDEX tasks_eligible
-    ON tasks(
-        available_at,
-        created_at,
-        id
-    )
-    WHERE status IN ('QUEUED', 'RETRY_WAIT');
-
-
 CREATE INDEX tasks_eligible_per_job
     ON tasks(
         job_id,
@@ -413,6 +414,15 @@ CREATE INDEX attempts_active_lease
 CREATE INDEX workers_online_heartbeat
     ON workers(last_heartbeat_at)
     WHERE status = 'ONLINE';
+
+
+CREATE INDEX jobs_fair_order
+    ON jobs(
+        last_assigned_at NULLS FIRST,
+        created_at,
+        id
+    )
+    WHERE status IN ('QUEUED', 'RUNNING');
 
 
 CREATE INDEX jobs_created

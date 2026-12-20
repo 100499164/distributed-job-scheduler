@@ -13,7 +13,7 @@ from testcontainers.community.postgres import PostgresContainer
 from scheduler.config import Settings
 from scheduler.control_plane.jobs import Jobs
 from scheduler.control_plane.scheduling import Scheduler
-from scheduler.control_plane.selection import ELIGIBLE_JOBS, ELIGIBLE_TASK
+from scheduler.control_plane.selection import SELECT_TASK
 from scheduler.persistence.database import Database, migrate
 from scheduler.protocol.models import KNOWN_OPERATIONS, Claim, CreateJob, Register
 from tools.client import write_json
@@ -33,18 +33,15 @@ def main():
         try:
             jobs = Jobs(db, Settings())
             scheduler = Scheduler(db, Settings())
-            created = []
 
             for index in range(20):
-                created.append(
-                    jobs.create(
-                        CreateJob(
-                            name=f"explain-{index}",
-                            taskCount=1000,
-                            payload={"operation": "RANGE_SUM", "fromInclusive": 0, "toExclusive": 1_000_000},
-                        ),
-                        str(uuid4()),
-                    )[0]
+                jobs.create(
+                    CreateJob(
+                        name=f"explain-{index}",
+                        taskCount=1000,
+                        payload={"operation": "RANGE_SUM", "fromInclusive": 0, "toExclusive": 1_000_000},
+                    ),
+                    str(uuid4()),
                 )
 
             for _ in range(4):
@@ -58,25 +55,17 @@ def main():
             # Refresh planner statistics after building the synthetic fixture.
             db.run(lambda c: [c.execute("ANALYZE " + table) for table in ("jobs", "tasks", "task_attempts")])
 
-            def plans(c):
-                return {
-                    name: [
-                        next(iter(row.values()))
-                        for row in c.execute("EXPLAIN (ANALYZE, BUFFERS) " + query, params)
-                    ]
-                    for name, query, params in [
-                        ("rankJobs", ELIGIBLE_JOBS, (list(KNOWN_OPERATIONS),)),
-                        ("lockTask", ELIGIBLE_TASK, (created[-1]["id"],)),
-                    ]
-                }
+            def plan(c):
+                rows = c.execute("EXPLAIN (ANALYZE, BUFFERS) " + SELECT_TASK, (list(KNOWN_OPERATIONS),))
+                return [next(iter(row.values())) for row in rows]
 
-            result = {"fixture": {"jobs": 20, "tasks": 20_000, "attempts": 200}, "withIndex": db.run(plans)}
+            result = {"fixture": {"jobs": 20, "tasks": 20_000, "attempts": 200}, "withIndex": db.run(plan)}
 
             # Compare against the same fixture without the eligibility index.
             with db.pool.connection() as c:
                 with c.transaction(force_rollback=True):
                     c.execute("DROP INDEX tasks_eligible_per_job")
-                    result["withoutIndex"] = plans(c)
+                    result["withoutIndex"] = plan(c)
 
             write_json(args.output, result)
 

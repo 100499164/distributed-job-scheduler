@@ -1,66 +1,37 @@
-"""Task selection with basic fairness between jobs."""
+"""Task selection with best-effort fairness between jobs."""
 
 from psycopg import Connection
 
 from scheduler.persistence.database import Row
 
-# Claims can race, so fairness is best-effort rather than strict.
-# Task rows are locked here; the job row is locked later during the claim.
-ELIGIBLE_JOBS = """
-SELECT
-    j.id,
-    (
-        SELECT max(a.assigned_at)
-        FROM tasks history
-        JOIN task_attempts a
-            ON a.task_id = history.id
-        WHERE history.job_id = j.id
-    ) AS last_assigned
-FROM jobs j
-WHERE j.status IN ('QUEUED', 'RUNNING')
-    AND j.operation = ANY(%s)
-    AND EXISTS (
-        SELECT 1
-        FROM tasks eligible
-        WHERE eligible.job_id = j.id
-            AND eligible.status IN ('QUEUED', 'RETRY_WAIT')
-            AND eligible.available_at <= statement_timestamp()
-    )
-ORDER BY
-    last_assigned NULLS FIRST,
-    j.created_at,
-    j.id
-"""
-
-
-# Pick the oldest available task and skip rows already claimed by another transaction.
-ELIGIBLE_TASK = """
-SELECT *
-FROM tasks
-WHERE job_id = %s
-    AND status IN ('QUEUED', 'RETRY_WAIT')
-    AND available_at <= clock_timestamp()
-ORDER BY
-    available_at,
-    created_at,
-    id
+# Walk jobs from least to most recently served and lock the first free task, in one round trip.
+#
+# The ordering lives in a materialized CTE so that LIMIT stops the lateral join at the first match.
+# With ORDER BY in the outer query the planner could sort after joining, which would lock one task
+# per job. Claims can still race and observe the same ordering, so fairness is approximate.
+SELECT_TASK = """
+WITH ranked AS MATERIALIZED (
+    SELECT id
+    FROM jobs
+    WHERE status IN ('QUEUED', 'RUNNING')
+        AND operation = ANY(%s)
+    ORDER BY last_assigned_at NULLS FIRST, created_at, id
+)
+SELECT task.*
+FROM ranked
+CROSS JOIN LATERAL (
+    SELECT *
+    FROM tasks
+    WHERE job_id = ranked.id
+        AND status IN ('QUEUED', 'RETRY_WAIT')
+        AND available_at <= statement_timestamp()
+    ORDER BY available_at, created_at, id
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+) task
 LIMIT 1
-FOR UPDATE SKIP LOCKED
 """
 
 
 def select_task(connection: Connection[Row], supported_operations: list[str]) -> Row | None:
-    """Pick an available task from the least recently served compatible job."""
-
-    # Jobs that have never been served are considered first.
-    jobs = connection.execute(ELIGIBLE_JOBS, (supported_operations,)).fetchall()
-
-    for job in jobs:
-        # Another scheduler may already hold the first task, so try the next job
-        # if SKIP LOCKED leaves this one with nothing available.
-        task = connection.execute(ELIGIBLE_TASK, (job["id"],)).fetchone()
-
-        if task is not None:
-            return task
-
-    return None
+    return connection.execute(SELECT_TASK, (supported_operations,)).fetchone()

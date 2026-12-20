@@ -64,6 +64,16 @@ def assert_invariants(db):
                 <>
                 (a.id IS NOT NULL)
         """,
+        "fair_order_recorded": """
+            SELECT j.id
+            FROM jobs j
+            LEFT JOIN tasks t
+                ON t.job_id = j.id
+            LEFT JOIN task_attempts a
+                ON a.task_id = t.id
+            GROUP BY j.id
+            HAVING (j.last_assigned_at IS NULL) <> (count(a.id) = 0)
+        """,
         "job_counters": """
             SELECT j.id
             FROM jobs j

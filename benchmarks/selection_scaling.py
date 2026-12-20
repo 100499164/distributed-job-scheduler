@@ -17,7 +17,7 @@ import psycopg
 from psycopg.rows import dict_row
 from testcontainers.community.postgres import PostgresContainer
 
-from scheduler.control_plane.selection import ELIGIBLE_JOBS, select_task
+from scheduler.control_plane.selection import select_task
 from scheduler.persistence.database import Row, migrate
 from tools.client import write_json
 
@@ -121,7 +121,8 @@ def fixture(c, jobs, tasks_per_job, history):
             SET
                 status = 'RUNNING',
                 started_at = clock_timestamp(),
-                completed_tasks = 1
+                completed_tasks = 1,
+                last_assigned_at = clock_timestamp()
             """
         )
 
@@ -207,7 +208,7 @@ def measure(c, blocker, jobs, samples, warmups, locked_jobs):
 
                 assert selected is not None
                 assert selected["job_id"] == jobs[locked_jobs]["id"]
-                assert counted.queries == locked_jobs + 2
+                assert counted.queries == 1
 
             if index >= warmups:
                 durations.append(duration)
@@ -272,7 +273,9 @@ def main():
                 for count in args.jobs:
                     fixture(c, count, args.tasks_per_job, history)
 
-                    ordered = c.execute(ELIGIBLE_JOBS, (["RANGE_SUM"],)).fetchall()
+                    ordered = c.execute(
+                        "SELECT id FROM jobs ORDER BY last_assigned_at NULLS FIRST, created_at, id"
+                    ).fetchall()
 
                     # Exercise no contention, moderate contention and worst-case contention.
                     for locked in sorted({0, min(10, count - 1), count - 1}):

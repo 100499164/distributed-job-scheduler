@@ -292,17 +292,35 @@ class Scheduler:
 
             transition("job", job["status"], state)
 
+        # Reduce once here instead of on every read; task results are immutable from now on.
+        result = self._reduce(c, job) if state == "COMPLETED" else None
+
         c.execute(
             """
             UPDATE jobs
             SET completed_tasks=%s,
                 failed_tasks=%s,
                 status=%s,
-                finished_at=%s
+                finished_at=%s,
+                result=%s
             WHERE id=%s
             """,
-            (completed, failed, state, now if finished else None, job["id"]),
+            (completed, failed, state, now if finished else None, result, job["id"]),
         )
+
+    @staticmethod
+    def _reduce(c: Connection[Row], job: Row) -> Jsonb:
+        rows = c.execute(
+            """
+            SELECT a.result
+            FROM tasks t
+            JOIN task_attempts a ON a.task_id = t.id
+            WHERE t.job_id = %s AND a.status = 'SUCCEEDED'
+            """,
+            (job["id"],),
+        ).fetchall()
+
+        return Jsonb(workload(job["operation"]).reduce(row["result"] for row in rows))
 
     def complete(self, attempt_id: UUID, request: Completion) -> Row:
         content = request.model_dump(mode="json", by_alias=True, exclude={"worker_id"})
@@ -609,17 +627,18 @@ class Scheduler:
             )
 
             if job["status"] == "QUEUED":
-                transition("job", job["status"], "RUNNING")
+                transition("job", "QUEUED", "RUNNING")
 
-                c.execute(
-                    """
-                    UPDATE jobs
-                    SET status='RUNNING',
-                        started_at=%s
-                    WHERE id=%s
-                    """,
-                    (now, job["id"]),
-                )
+            c.execute(
+                """
+                UPDATE jobs
+                SET status='RUNNING',
+                    started_at=coalesce(started_at,%s),
+                    last_assigned_at=%s
+                WHERE id=%s
+                """,
+                (now, now, job["id"]),
+            )
 
             self.hook("claim_before_commit", c)
 
