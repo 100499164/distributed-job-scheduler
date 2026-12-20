@@ -69,6 +69,14 @@ def migrate(dsn: str) -> None:
             )
 
 
+def configure(connection: Connection[Row]) -> None:
+    # Set once per connection rather than per transaction, which would cost three extra round trips.
+    # READ COMMITTED is enough because row locks protect the transitions that need serialization.
+    connection.execute("SET default_transaction_isolation = 'read committed'")
+    connection.execute("SET lock_timeout = '3s'")
+    connection.execute("SET statement_timeout = '10s'")
+
+
 class Database:
     def __init__(self, dsn: str, max_size: int = 16) -> None:
         self.pool: ConnectionPool[Connection[Row]] = ConnectionPool(
@@ -77,6 +85,7 @@ class Database:
             max_size=max_size,
             timeout=3,
             kwargs={"row_factory": dict_row, "connect_timeout": 3, "autocommit": True},
+            configure=configure,
             open=True,
         )
 
@@ -84,16 +93,6 @@ class Database:
     def transaction(self) -> Iterator[Connection[Row]]:
         with self.pool.connection() as connection:
             with connection.transaction():
-                # READ COMMITTED is enough because row locks protect
-                # the state transitions that require serialization.
-                connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-
-                # Avoid waiting indefinitely on contended locks.
-                connection.execute("SET LOCAL lock_timeout = '3s'")
-
-                # Bound individual transactions so stuck queries fail fast.
-                connection.execute("SET LOCAL statement_timeout = '10s'")
-
                 yield connection
 
     def run(self, operation: Callable[[Connection[Row]], T]) -> T:
