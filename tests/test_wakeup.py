@@ -1,0 +1,82 @@
+import time
+
+import pytest
+from redis import Redis
+from test_capabilities import job
+
+from scheduler.config import Settings
+from scheduler.control_plane.jobs import Jobs
+from scheduler.control_plane.recovery import Recovery
+from scheduler.control_plane.scheduling import Scheduler
+from scheduler.control_plane.wakeup import MAX_TOKENS, Wakeup, key
+from scheduler.observability import Metrics
+from scheduler.worker.runtime import Slot, Worker
+
+
+@pytest.mark.integration
+def test_repeated_signals_top_up_instead_of_accumulating(redis_url):
+    redis = Redis.from_url(redis_url)
+    redis.flushall()
+    wakeup = Wakeup(redis_url, Metrics())
+
+    for _ in range(3):
+        wakeup.signal("RANGE_SUM", 5)
+    assert redis.llen(key("RANGE_SUM")) == 5
+    assert redis.ttl(key("RANGE_SUM")) > 0
+
+    wakeup.signal("RANGE_SUM", 2)
+    assert redis.llen(key("RANGE_SUM")) == 5
+
+    wakeup.signal("RANGE_SUM", 10_000)
+    assert redis.llen(key("RANGE_SUM")) == MAX_TOKENS
+
+
+@pytest.mark.integration
+def test_sweep_signals_every_operation_with_ready_work(db, redis_url):
+    redis = Redis.from_url(redis_url)
+    redis.flushall()
+    jobs = Jobs(db, Settings())
+    job(jobs, "MONTE_CARLO_PI", MAX_TOKENS + 50)
+    job(jobs, "RANGE_SUM", 3)
+    delayed = job(jobs, "PRIME_COUNT", 2)
+    db.run(
+        lambda c: c.execute(
+            "UPDATE tasks SET available_at = clock_timestamp() + interval '1 hour' WHERE job_id = %s",
+            (delayed["id"],),
+        )
+    )
+
+    metrics = Metrics()
+    Recovery(Scheduler(db, Settings(), metrics, wakeup=Wakeup(redis_url, metrics))).sweep()
+
+    assert redis.llen(key("MONTE_CARLO_PI")) == MAX_TOKENS
+    assert redis.llen(key("RANGE_SUM")) == 3
+    assert redis.llen(key("PRIME_COUNT")) == 0
+
+
+def test_unreachable_redis_is_not_retried_on_every_signal():
+    metrics = Metrics()
+    wakeup = Wakeup("redis://127.0.0.1:1/0", metrics)
+
+    started = time.monotonic()
+    for _ in range(50):
+        wakeup.signal("RANGE_SUM", 1)
+
+    assert time.monotonic() - started < 0.5
+    assert metrics.registry.get_sample_value("scheduler_wakeup_errors_total") == 1
+
+
+def test_worker_only_waits_when_it_has_nothing_else_to_do():
+    worker = Worker("unused", drain_timeout=4)
+    try:
+        assert worker._wait_ms() == 0
+        worker.settings = {"claimWaitMs": 5000}
+        # Bounded so that a claim in flight cannot consume the whole drain window.
+        assert worker._wait_ms() == 2000
+        worker.slots["busy"] = Slot({"attemptId": "busy"})
+        assert worker._wait_ms() == 0
+        worker.slots.clear()
+        worker.request_drain()
+        assert worker._wait_ms() == 0
+    finally:
+        worker.executor.shutdown()

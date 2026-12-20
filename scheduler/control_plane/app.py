@@ -22,6 +22,7 @@ from scheduler.control_plane.domain import Conflict
 from scheduler.control_plane.jobs import Jobs
 from scheduler.control_plane.recovery import Recovery
 from scheduler.control_plane.scheduling import Scheduler
+from scheduler.control_plane.wakeup import Wakeup
 from scheduler.observability import Metrics, configure_logs, event, exception_event, request_id
 from scheduler.persistence.database import Database, migrate
 from scheduler.protocol.models import Claim, Completion, CreateJob, Heartbeat, Owner, Register
@@ -154,7 +155,10 @@ def create_app(role=None, dsn=None, settings=None):
 
         app.state.db = db
         app.state.jobs = Jobs(db, settings)
-        app.state.scheduler = Scheduler(db, settings, metrics)
+        redis_url = os.getenv("REDIS_URL")
+        wakeup = Wakeup(redis_url, metrics) if redis_url else None
+        app.state.wakeup = wakeup
+        app.state.scheduler = Scheduler(db, settings, metrics, wakeup=wakeup)
         app.state.initialized = False
 
         stop = threading.Event()
@@ -218,6 +222,9 @@ def create_app(role=None, dsn=None, settings=None):
             stop.set()
 
             await asyncio.to_thread(thread.join, 15)
+
+            if wakeup:
+                await wakeup.close()
 
             db.close()
 
@@ -304,6 +311,10 @@ def create_app(role=None, dsn=None, settings=None):
         ):
             result, created = jobs(request).create(body, idempotency_key)
 
+            # After the commit: a worker woken earlier would not see the tasks yet.
+            if created and request.app.state.wakeup:
+                request.app.state.wakeup.signal(body.payload.operation, body.task_count)
+
             event(
                 "job_created" if created else "job_duplicate",
                 job_id=result["id"],
@@ -373,8 +384,8 @@ def create_app(role=None, dsn=None, settings=None):
             return scheduler(request).heartbeat(worker_id, body)
 
         @app.post("/internal/v1/claims")
-        def claim(request: Request, body: Claim):
-            result = scheduler(request).claim(body)
+        async def claim(request: Request, body: Claim):
+            result = await scheduler(request).claim_or_wait(body, request.is_disconnected)
 
             return result if result else Response(status_code=204)
 

@@ -1,0 +1,177 @@
+"""Redis may only affect latency: losing it must never affect results."""
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.request import urlopen
+from uuid import uuid4
+
+import pytest
+from conftest import Cluster, eventually
+from redis import Redis
+from test_end_to_end import get, sieve_count
+from testcontainers.community.redis import RedisContainer
+
+from scheduler.worker.runtime import Client
+from tools.client import call
+
+pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+
+FAST = {
+    "HEARTBEAT_INTERVAL_MS": "100",
+    "WORKER_TIMEOUT_MS": "3000",
+    "EXECUTION_LEASE_MS": "3000",
+    "RECOVERY_INTERVAL_MS": "100",
+}
+
+
+def start_cluster(dsn, tmp_path, url):
+    cluster = Cluster(dsn, tmp_path, {**FAST, "REDIS_URL": url})
+    try:
+        cluster.start_api()
+        cluster.start_scheduler()
+    except BaseException:
+        cluster.close()
+        raise
+    return cluster
+
+
+@pytest.fixture
+def redis_cluster(db, dsn, redis_url, tmp_path):
+    Redis.from_url(redis_url).flushall()
+    cluster = start_cluster(dsn, tmp_path, redis_url)
+    yield cluster
+    cluster.close()
+
+
+def create(api, count, end):
+    payload = {"operation": "PRIME_COUNT", "fromInclusive": 2, "toExclusive": end}
+    return call(api, "/v1/jobs", {"name": "wakeup", "taskCount": count, "payload": payload}, str(uuid4()))
+
+
+def register(client):
+    worker = str(uuid4())
+    settings = client.post(
+        "/internal/v1/workers/register",
+        {"workerId": worker, "hostname": "test", "capacity": 1, "version": "1"},
+    )["settings"]
+    return worker, settings
+
+
+def waiting_claim(client, worker, wait_ms=5000):
+    started = time.monotonic()
+    body = {"workerId": worker, "claimRequestId": str(uuid4()), "waitMs": wait_ms}
+    return client.post("/internal/v1/claims", body), time.monotonic() - started
+
+
+def completed(cluster, job, timeout=40):
+    def check():
+        state = get(cluster.api_url + "/v1/jobs/" + job["id"])
+        assert state["status"] != "FAILED"
+        return state["status"] == "COMPLETED" and state
+
+    return eventually(check, timeout)
+
+
+def online_workers(db, count):
+    query = "SELECT count(*) AS n FROM workers WHERE status='ONLINE'"
+    eventually(lambda: db.run(lambda c: c.execute(query).fetchone())["n"] == count)
+
+
+def test_waiting_claim_receives_new_job_and_empty_wait_expires(redis_cluster):
+    client = Client(redis_cluster.scheduler_url)
+    worker, settings = register(client)
+    assert settings["claimWaitMs"] == 5000
+
+    assignment, elapsed = waiting_claim(client, worker, 500)
+    assert assignment is None
+    assert elapsed >= 0.5
+
+    with ThreadPoolExecutor() as pool:
+        waiting = pool.submit(waiting_claim, client, worker)
+        time.sleep(0.5)
+        job = create(redis_cluster.api_url, count=1, end=100)
+        assignment, elapsed = waiting.result()
+
+    assert assignment["jobId"] == job["id"]
+    assert elapsed < 2
+
+
+def test_waiting_claim_receives_retry_when_its_backoff_elapses(redis_cluster):
+    client = Client(redis_cluster.scheduler_url)
+    create(redis_cluster.api_url, count=1, end=100)
+    worker, _ = register(client)
+    first, _ = waiting_claim(client, worker)
+
+    path = f"/internal/v1/attempts/{first['attemptId']}"
+    client.post(path + "/start", {"workerId": worker})
+    error = {"code": "TRANSIENT_ERROR", "message": "retry"}
+    client.post(path + "/completion", {"workerId": worker, "outcome": "FAILED", "error": error})
+
+    # Nothing else signals this task: its backoff is at least 0.8 s and nominally 1 s.
+    second, elapsed = waiting_claim(client, worker, 2900)
+    assert second["taskId"] == first["taskId"]
+    assert second["attemptNumber"] == 2
+    assert 0.5 < elapsed < 2.5
+
+
+def test_more_waiters_than_server_threads_do_not_block_heartbeats(redis_cluster):
+    client = Client(redis_cluster.scheduler_url)
+    workers = [register(client)[0] for _ in range(60)]
+
+    with ThreadPoolExecutor(max_workers=60) as pool:
+        waiting = [pool.submit(waiting_claim, client, worker, 2500) for worker in workers]
+        time.sleep(1)
+
+        started = time.monotonic()
+        client.post(f"/internal/v1/workers/{workers[0]}/heartbeat", {"activeAttemptIds": []})
+        assert time.monotonic() - started < 0.5
+        assert not any(future.done() for future in waiting)
+
+        assert all(future.result()[0] is None for future in waiting)
+
+
+@pytest.mark.fault
+def test_flushing_redis_does_not_lose_work(redis_cluster, redis_url, db):
+    for _ in range(2):
+        redis_cluster.worker()
+    online_workers(db, 2)
+    redis = Redis.from_url(redis_url)
+
+    job = create(redis_cluster.api_url, count=12, end=400_000)
+    redis.flushall()
+    assert completed(redis_cluster, job)["result"]["totalPrimeCount"] == sieve_count(400_000)
+
+    # Both workers are idle now. Publish a job and drop its hint before anyone may have used it.
+    late = create(redis_cluster.api_url, count=4, end=1000)
+    redis.flushall()
+    assert completed(redis_cluster, late)["result"]["totalPrimeCount"] == 168
+
+
+@pytest.mark.fault
+def test_redis_crash_falls_back_to_polling(db, dsn, tmp_path):
+    with RedisContainer("redis:8.4.0-alpine") as redis:
+        url = f"redis://{redis.get_container_host_ip()}:{redis.get_exposed_port(6379)}/0"
+        cluster = start_cluster(dsn, tmp_path, url)
+        try:
+            cluster.worker()
+            online_workers(db, 1)
+            job = create(cluster.api_url, count=8, end=800_000)
+            eventually(lambda: get(cluster.api_url + "/v1/jobs/" + job["id"])["completedTasks"] >= 1)
+
+            redis.get_wrapped_container().kill()
+            assert completed(cluster, job)["result"]["totalPrimeCount"] == sieve_count(800_000)
+
+            # Jobs submitted during the outage run too, and the control plane stays ready.
+            late = create(cluster.api_url, count=2, end=1000)
+            assert completed(cluster, late)["result"]["totalPrimeCount"] == 168
+            Cluster.ready(cluster.api_url)
+            Cluster.ready(cluster.scheduler_url)
+
+            with urlopen(cluster.scheduler_url + "/metrics", timeout=5) as response:
+                metrics = response.read().decode()
+            errors = next(
+                line for line in metrics.splitlines() if line.startswith("scheduler_wakeup_errors_total ")
+            )
+            assert float(errors.split()[1]) > 0
+        finally:
+            cluster.close()

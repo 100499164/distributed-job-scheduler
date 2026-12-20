@@ -46,24 +46,25 @@ class Client:
         self.base_url = base_url.rstrip("/")
 
     def post(self, path: str, body: Mapping[str, object]) -> dict[str, Any] | None:
+        return self._send(self.base_url + path, body)
+
+    def _send(self, url: str, body: Mapping[str, object]) -> dict[str, Any] | None:
         request = Request(
-            self.base_url + path,
-            data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST",
+            url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST"
         )
+        wait_ms = cast(int, body.get("waitMs", 0))
 
         try:
-            with urlopen(request, timeout=3) as response:
+            with urlopen(request, timeout=3 + wait_ms / 1000) as response:
                 return json.load(response) if response.status != 204 else None
 
         except HTTPError as exc:
             try:
-                body = json.load(exc)
+                error = json.load(exc)
             except (ValueError, OSError):
-                body = {"code": "HTTP_ERROR"}
+                error = {"code": "HTTP_ERROR"}
 
-            raise RemoteError(exc.code, body) from None
+            raise RemoteError(exc.code, error) from None
 
 
 class Assignment(TypedDict):
@@ -191,6 +192,12 @@ class Worker:
 
         return False
 
+    def _wait_ms(self) -> int:
+        # This thread also starts and completes local work, so only wait when there is none.
+        if self.settings is None or self.slots or self.draining.is_set():
+            return 0
+        return min(self.settings.get("claimWaitMs", 0), int(self.drain_timeout * 500))
+
     def _claim(self) -> bool:
         if self.pending_claim is None:
             if self.draining.is_set() or self.stop.is_set():
@@ -205,7 +212,8 @@ class Worker:
 
         try:
             assignment = self.client.post(
-                "/internal/v1/claims", {"workerId": self.id, "claimRequestId": self.pending_claim}
+                "/internal/v1/claims",
+                {"workerId": self.id, "claimRequestId": self.pending_claim, "waitMs": self._wait_ms()},
             )
 
         except RemoteError as exc:
@@ -423,6 +431,7 @@ class Worker:
 
                         self._advance(attempt_id, slot)
 
+                    started = time.monotonic()
                     claimed = self._claim()
                     delay = 0.5
 
@@ -433,6 +442,8 @@ class Worker:
                             poll_seconds = min(0.05, poll_seconds)
                         else:
                             poll_seconds *= random.uniform(0.8, 1.2)
+                            # A claim that already waited on the scheduler needs no further delay.
+                            poll_seconds = max(0, poll_seconds - (time.monotonic() - started))
 
                         self.stop.wait(poll_seconds)
 

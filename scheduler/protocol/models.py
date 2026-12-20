@@ -129,6 +129,9 @@ class Claim(WireModel):
     worker_id: UUID
     claim_request_id: UUID
 
+    # How long the scheduler may hold the request open while there is no compatible work.
+    wait_ms: Annotated[StrictInt, Field(ge=0, le=5000)] = 0
+
 
 class Owner(WireModel):
     worker_id: UUID

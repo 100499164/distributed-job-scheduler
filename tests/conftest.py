@@ -20,6 +20,14 @@ def dsn():
             yield postgres.get_connection_url().replace("postgresql+psycopg2://", "postgresql://")
 
 
+@pytest.fixture(scope="session")
+def redis_url():
+    from testcontainers.community.redis import RedisContainer
+
+    with RedisContainer("redis:8.4.0-alpine") as redis:
+        yield f"redis://{redis.get_container_host_ip()}:{redis.get_exposed_port(6379)}/0"
+
+
 @pytest.fixture
 def db(dsn):
     # Ensure every test runs against the current schema.

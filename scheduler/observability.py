@@ -84,6 +84,12 @@ class Metrics:
 
         self.db_errors = Counter("scheduler_database_errors_total", "Database errors", registry=self.registry)
 
+        self.wakeup_errors = Counter(
+            "scheduler_wakeup_errors_total",
+            "Redis failures; workers fall back to polling",
+            registry=self.registry,
+        )
+
         self.sweep = Histogram(
             "scheduler_recovery_seconds", "Recovery sweep duration", registry=self.registry
         )

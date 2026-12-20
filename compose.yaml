@@ -35,10 +35,23 @@ services:
       timeout: 3s
       retries: 30
 
+  # Hints only: losing this service costs latency, never correctness, so nothing is persisted.
+  redis:
+    image: redis:8.4.0-alpine
+    restart: unless-stopped
+    command: [redis-server, --save, "", --appendonly, "no"]
+    networks: [backend]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   api:
       <<: *control
       environment:
         ROLE: api
+        REDIS_URL: ${REDIS_URL-redis://redis:6379/0}
         DATABASE_URL: postgresql://scheduler@postgres:5432/scheduler
         DATABASE_PASSWORD_FILE: /run/db-auth/password
         DEFAULT_MAX_RETRIES: ${DEFAULT_MAX_RETRIES:-3}
@@ -47,11 +60,14 @@ services:
       depends_on:
         postgres:
           condition: service_healthy
+        redis:
+          condition: service_started
 
   scheduler:
     <<: *control
     environment:
       ROLE: scheduler
+      REDIS_URL: ${REDIS_URL-redis://redis:6379/0}
       DATABASE_URL: postgresql://scheduler@postgres:5432/scheduler
       DATABASE_PASSWORD_FILE: /run/db-auth/password
       POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-500}

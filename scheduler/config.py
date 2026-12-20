@@ -11,6 +11,7 @@ class Settings:
     execution_lease_ms: int = 30000
     max_execution_ms: int = 300000
     recovery_interval_ms: int = 1000
+    claim_wait_ms: int = 5000
 
     default_max_retries: int = 3
 
@@ -32,6 +33,9 @@ class Settings:
         # Heartbeats must arrive before either liveness window can expire.
         if self.heartbeat_interval_ms >= min(self.worker_timeout_ms, self.execution_lease_ms):
             raise ValueError("Heartbeat interval must be below worker timeout and execution lease")
+
+        if self.claim_wait_ms > 5000:
+            raise ValueError("CLAIM_WAIT_MS must not exceed 5000")
 
         if self.max_tasks > 10000 or self.max_capacity > 64:
             raise ValueError("Configured limits exceed the supported maximum")

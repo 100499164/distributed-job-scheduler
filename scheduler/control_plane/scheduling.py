@@ -1,10 +1,13 @@
 import random
+import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import TypedDict
 from uuid import UUID, uuid4
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
+from starlette.concurrency import run_in_threadpool
 
 from scheduler.config import Settings
 from scheduler.control_plane.domain import (
@@ -17,6 +20,7 @@ from scheduler.control_plane.domain import (
     transition,
 )
 from scheduler.control_plane.selection import select_task
+from scheduler.control_plane.wakeup import Wakeup
 from scheduler.observability import Metrics, event
 from scheduler.persistence.database import Database, Hook, Row, required_row
 from scheduler.protocol.models import Claim, Completion, Heartbeat, Register
@@ -45,11 +49,13 @@ class Scheduler:
         settings: Settings,
         metrics: Metrics | None = None,
         hook: Hook = lambda name, connection: None,
+        wakeup: Wakeup | None = None,
     ) -> None:
         self.db = db
         self.settings = settings
         self.hook = hook
         self.metrics = metrics or Metrics()
+        self.wakeup = wakeup
 
     def _worker(self, c: Connection[Row], worker_id: UUID) -> Row:
         row = c.execute("SELECT * FROM workers WHERE id=%s FOR UPDATE", (worker_id,)).fetchone()
@@ -157,7 +163,11 @@ class Scheduler:
                 "status": worker["status"],
                 "capacity": worker["capacity"],
                 "supportedOperations": worker["supported_operations"],
-                "settings": self.settings.wire(),
+                "settings": {
+                    **self.settings.wire(),
+                    # Without Redis nothing could wake a waiting claim, so workers must poll.
+                    "claimWaitMs": self.settings.claim_wait_ms if self.wakeup else 0,
+                },
             }
 
         result = self.db.run(transaction)
@@ -516,6 +526,38 @@ class Scheduler:
             return {"renewed": renewed, "rejected": rejected}
 
         return self.db.run(transaction)
+
+    async def claim_or_wait(
+        self, request: Claim, disconnected: Callable[[], Awaitable[bool]]
+    ) -> Assignment | None:
+        """Claim, holding the request open up to wait_ms while there is no compatible work.
+
+        Waiting happens on the event loop with no transaction open. Blocking a server thread per idle
+        worker would starve heartbeats and expire healthy workers.
+        """
+        deadline = time.monotonic() + request.wait_ms / 1000
+        assignment = await run_in_threadpool(self.claim, request)
+
+        if assignment or not request.wait_ms or self.wakeup is None:
+            return assignment
+
+        operations = await run_in_threadpool(self._operations, request.worker_id)
+
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not await self.wakeup.wait(operations, remaining) or await disconnected():
+                return None
+
+            if assignment := await run_in_threadpool(self.claim, request):
+                return assignment
+
+        return None
+
+    def _operations(self, worker_id: UUID) -> list[str]:
+        return self.db.run(
+            lambda c: required_row(
+                c.execute("SELECT supported_operations FROM workers WHERE id=%s", (worker_id,)).fetchone()
+            )
+        )["supported_operations"]
 
     def claim(self, request: Claim) -> Assignment | None:
         def transaction(c: Connection[Row]) -> tuple[Assignment | None, str]:

@@ -7,8 +7,10 @@ from psycopg import Connection
 
 from scheduler.control_plane.domain import retry_state, session_valid, transition
 from scheduler.control_plane.scheduling import Scheduler, db_now
+from scheduler.control_plane.wakeup import MAX_TOKENS
 from scheduler.observability import event
 from scheduler.persistence.database import Row
+from scheduler.protocol.models import KNOWN_OPERATIONS
 
 
 class Recovery:
@@ -126,6 +128,43 @@ class Recovery:
 
         return result
 
+    def _signal_ready(self) -> None:
+        """Signal retries whose backoff has elapsed and repair hints lost by Redis or a crash."""
+        if self.scheduler.wakeup is None:
+            return
+
+        # Counted per operation so that a backlog nobody can run does not hide ready work of another.
+        rows = self.db.run(
+            lambda c: c.execute(
+                """
+                SELECT operation, ready.n
+                FROM unnest(%(operations)s::text[]) AS operation
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS n
+                    FROM (
+                        SELECT 1
+                        FROM jobs j
+                        CROSS JOIN LATERAL (
+                            SELECT 1
+                            FROM tasks
+                            WHERE job_id = j.id
+                                AND status IN ('QUEUED', 'RETRY_WAIT')
+                                AND available_at <= statement_timestamp()
+                            LIMIT %(limit)s
+                        ) task
+                        WHERE j.status IN ('QUEUED', 'RUNNING') AND j.operation = operation.operation
+                        LIMIT %(limit)s
+                    ) bounded
+                ) ready
+                WHERE ready.n > 0
+                """,
+                {"operations": list(KNOWN_OPERATIONS), "limit": MAX_TOKENS},
+            ).fetchall()
+        )
+
+        for row in rows:
+            self.scheduler.wakeup.signal(row["operation"], row["n"])
+
     def sweep(self) -> None:
         started = time.monotonic()
 
@@ -201,6 +240,8 @@ class Recovery:
 
             for row in corrupt:
                 event("invariant_violation", task_id=row["id"], reason="ACTIVE_TASK_WITHOUT_ACTIVE_ATTEMPT")
+
+            self._signal_ready()
 
         finally:
             self.scheduler.metrics.sweep.observe(time.monotonic() - started)
