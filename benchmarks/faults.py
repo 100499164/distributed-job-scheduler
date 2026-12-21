@@ -17,7 +17,9 @@ from tools.client import call, page_all, sequential, write_json
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", default="http://127.0.0.1:8080")
-    parser.add_argument("--fault", choices=["worker", "scheduler-short", "scheduler-long"], default="worker")
+    parser.add_argument(
+        "--fault", choices=["worker", "scheduler-short", "scheduler-long", "redis"], default="worker"
+    )
     parser.add_argument("--end", type=int, default=10_000_000)
     parser.add_argument("--tasks", type=int, default=32)
     parser.add_argument("--outage-seconds", type=float, default=35)
@@ -76,6 +78,10 @@ def main():
     if args.fault == "worker":
         kill_registered_worker(old["workerId"])
 
+    elif args.fault == "redis":
+        print("Stopping Redis: workers must fall back to polling PostgreSQL.", flush=True)
+        docker("stop", "redis")
+
     elif args.fault == "scheduler-short":
         print("Restarting scheduler: live leases survive if renewal resumes before expiry.", flush=True)
         docker("restart", "scheduler")
@@ -128,6 +134,11 @@ def main():
 
             if current_payloads != original_payloads:
                 raise RuntimeError("Task identities or payloads changed across recovery")
+
+            if args.fault == "redis":
+                docker("start", "redis")
+                if any(call(args.api, f"/v1/tasks/{t['id']}/attempts")["items"][1:] for t in tasks):
+                    raise RuntimeError("Losing Redis must not cost any attempt")
 
             if args.fault == "worker":
                 if history[0]["status"] != "EXPIRED" or history[-1]["workerId"] == old["workerId"]:
