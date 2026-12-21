@@ -85,6 +85,13 @@ services:
       api:
         condition: service_healthy
 
+  # docker compose --profile ha up, with SCHEDULER_URL listing both schedulers.
+  scheduler-2:
+    extends:
+      service: scheduler
+    profiles: [ha]
+    ports: !override ["127.0.0.1:8083:8080"]
+
   worker:
     image: distributed-job-scheduler:1.0.0
     build: .
@@ -93,7 +100,7 @@ services:
     command: [python, -m, scheduler.worker.runtime]
     stop_grace_period: 45s
     environment:
-      SCHEDULER_URL: http://scheduler:8080
+      SCHEDULER_URL: ${SCHEDULER_URL:-http://scheduler:8080}
       WORKER_CAPACITY: ${WORKER_CAPACITY:-1}
       WORKER_OPERATIONS: ${WORKER_OPERATIONS-PRIME_COUNT,RANGE_SUM,MONTE_CARLO_PI}
       WORKER_DRAIN_TIMEOUT_SECONDS: ${WORKER_DRAIN_TIMEOUT_SECONDS:-30}
