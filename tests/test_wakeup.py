@@ -1,4 +1,5 @@
 import time
+from urllib.error import URLError
 
 import pytest
 from redis import Redis
@@ -10,7 +11,7 @@ from scheduler.control_plane.recovery import Recovery
 from scheduler.control_plane.scheduling import Scheduler
 from scheduler.control_plane.wakeup import MAX_TOKENS, Wakeup, key
 from scheduler.observability import Metrics
-from scheduler.worker.runtime import Slot, Worker
+from scheduler.worker.runtime import Client, RemoteError, Slot, Worker
 
 
 @pytest.mark.integration
@@ -64,6 +65,41 @@ def test_unreachable_redis_is_not_retried_on_every_signal():
 
     assert time.monotonic() - started < 0.5
     assert metrics.registry.get_sample_value("scheduler_wakeup_errors_total") == 1
+
+
+class Scripted(Client):
+    def __init__(self, outcomes):
+        super().__init__(" http://a/ ,http://b")
+        self.outcomes, self.sent = outcomes, []
+
+    def _send(self, url, body):
+        self.sent.append(url)
+        outcome = self.outcomes[url[7]]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def test_client_fails_over_and_stays_on_the_working_scheduler():
+    client = Scripted({"a": URLError("down"), "b": {"ok": True}})
+    assert client.post("/x", {}) == {"ok": True}
+    assert client.post("/x", {}) == {"ok": True}
+    assert client.sent == ["http://a/x", "http://b/x", "http://b/x"]
+
+
+def test_client_reports_failure_when_every_scheduler_is_down():
+    client = Scripted({"a": URLError("down"), "b": TimeoutError()})
+    with pytest.raises(OSError):
+        client.post("/x", {})
+    assert client.sent == ["http://a/x", "http://b/x"]
+
+
+@pytest.mark.parametrize("status,following", [(503, "http://b"), (409, "http://a")])
+def test_only_an_unavailable_scheduler_is_abandoned(status, following):
+    client = Scripted({"a": RemoteError(status, {}), "b": {}})
+    with pytest.raises(RemoteError):
+        client.post("/x", {})
+    assert client.base_url == following
 
 
 def test_worker_only_waits_when_it_has_nothing_else_to_do():

@@ -1,4 +1,4 @@
-"""Redis may only affect latency: losing it must never affect results."""
+"""Redis may only affect latency: losing it, or one scheduler, must never affect results."""
 
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -6,7 +6,7 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 import pytest
-from conftest import Cluster, eventually
+from conftest import Cluster, eventually, free_port
 from redis import Redis
 from test_end_to_end import get, sieve_count
 from testcontainers.community.redis import RedisContainer
@@ -175,3 +175,23 @@ def test_redis_crash_falls_back_to_polling(db, dsn, tmp_path):
             assert float(errors.split()[1]) > 0
         finally:
             cluster.close()
+
+
+@pytest.mark.fault
+def test_workers_fail_over_when_one_scheduler_dies(redis_cluster, db):
+    port = free_port()
+    redis_cluster.spawn_scheduler(port)
+    urls = f"{redis_cluster.scheduler_url},http://127.0.0.1:{port}"
+    for _ in range(2):
+        redis_cluster.spawn("worker", ["-m", "scheduler.worker.runtime"], {"SCHEDULER_URL": urls})
+    online_workers(db, 2)
+
+    job = create(redis_cluster.api_url, count=12, end=800_000)
+    eventually(lambda: get(redis_cluster.api_url + "/v1/jobs/" + job["id"])["completedTasks"] >= 1)
+    redis_cluster.scheduler.kill()
+
+    assert completed(redis_cluster, job)["result"]["totalPrimeCount"] == sieve_count(800_000)
+
+    # Sessions and leases live in PostgreSQL, so failing over must not cost any attempt.
+    states = db.run(lambda c: c.execute("SELECT DISTINCT status FROM task_attempts").fetchall())
+    assert states == [{"status": "SUCCEEDED"}]

@@ -71,7 +71,10 @@ class Cluster:
         self.ready(self.api_url)
 
     def start_scheduler(self):
-        self.scheduler = self.spawn(
+        self.scheduler = self.spawn_scheduler(self.scheduler_port)
+
+    def spawn_scheduler(self, port):
+        process = self.spawn(
             "scheduler",
             [
                 "-m",
@@ -81,12 +84,13 @@ class Cluster:
                 "--host",
                 "127.0.0.1",
                 "--port",
-                str(self.scheduler_port),
+                str(port),
                 "--no-access-log",
             ],
             {"ROLE": "scheduler"},
         )
-        self.ready(self.scheduler_url)
+        self.ready(f"http://127.0.0.1:{port}")
+        return process
 
     def worker(self, name="worker"):
         return self.spawn(name, ["-m", "scheduler.worker.runtime"], {"WORKER_CAPACITY": "1"})

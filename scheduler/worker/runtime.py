@@ -42,11 +42,35 @@ class RemoteError(Exception):
 
 
 class Client:
-    def __init__(self, base_url: str) -> None:
-        self.base_url = base_url.rstrip("/")
+    """Scheduler client with failover between a comma-separated list of URLs.
+
+    Replaying a request on another scheduler is safe: every operation is idempotent and all
+    schedulers share their state through PostgreSQL.
+    """
+
+    def __init__(self, urls: str) -> None:
+        self.urls = [url.strip().rstrip("/") for url in urls.split(",") if url.strip()]
+        if not self.urls:
+            raise ValueError("SCHEDULER_URL must contain at least one URL")
+        self.base_url = self.urls[0]
 
     def post(self, path: str, body: Mapping[str, object]) -> dict[str, Any] | None:
-        return self._send(self.base_url + path, body)
+        for _ in self.urls:
+            url = self.base_url
+            try:
+                return self._send(url + path, body)
+            except RemoteError as exc:
+                if exc.status == 503:
+                    self._leave(url)
+                raise
+            except OSError as exc:  # URLError and timeouts included
+                self._leave(url)
+                error = exc
+        raise error
+
+    def _leave(self, url: str) -> None:
+        # Derived from the failed URL so that two threads failing at once advance only one step.
+        self.base_url = self.urls[(self.urls.index(url) + 1) % len(self.urls)]
 
     def _send(self, url: str, body: Mapping[str, object]) -> dict[str, Any] | None:
         request = Request(
