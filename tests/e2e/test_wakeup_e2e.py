@@ -11,7 +11,7 @@ from redis import Redis
 from test_end_to_end import get, sieve_count
 from testcontainers.community.redis import RedisContainer
 
-from scheduler.worker.runtime import Client
+from scheduler.worker.runtime import Client, RemoteError
 from tools.client import call
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
@@ -128,6 +128,41 @@ def test_more_waiters_than_server_threads_do_not_block_heartbeats(redis_cluster)
         assert not any(future.done() for future in waiting)
 
         assert all(future.result()[0] is None for future in waiting)
+
+
+def test_draining_on_one_scheduler_stops_a_claim_held_by_another(redis_cluster):
+    port = free_port()
+    redis_cluster.spawn_scheduler(port)
+    holding, other = Client(redis_cluster.scheduler_url), Client(f"http://127.0.0.1:{port}")
+    worker, _ = register(holding)
+
+    with ThreadPoolExecutor() as pool:
+        waiting = pool.submit(waiting_claim, holding, worker)
+        time.sleep(0.5)
+        other.post(f"/internal/v1/workers/{worker}/heartbeat", {"activeAttemptIds": [], "draining": True})
+        job = create(redis_cluster.api_url, count=1, end=100)
+
+        with pytest.raises(RemoteError) as error:
+            waiting.result()
+
+    assert error.value.code == "WORKER_DRAINING"
+    assert get(redis_cluster.api_url + "/v1/jobs/" + job["id"])["status"] == "QUEUED"
+
+
+def test_stopping_idle_worker_is_not_given_new_work(redis_cluster, db):
+    worker = redis_cluster.worker()
+    online_workers(db, 1)
+    time.sleep(1)  # Its claim is now held open by the scheduler.
+
+    worker.terminate()
+    time.sleep(0.5)
+    job = create(redis_cluster.api_url, count=1, end=1000)
+
+    assert worker.wait(timeout=10) == 0
+    assert get(redis_cluster.api_url + "/v1/jobs/" + job["id"])["status"] == "QUEUED"
+
+    redis_cluster.worker()
+    assert completed(redis_cluster, job)["result"]["totalPrimeCount"] == 168
 
 
 @pytest.mark.fault

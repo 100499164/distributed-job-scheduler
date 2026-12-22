@@ -137,6 +137,7 @@ class Worker:
         self.drain_timeout = drain_timeout
         self.drain_started: float | None = None
         self.draining = threading.Event()
+        self.heartbeat_now = threading.Event()
 
         self.id = str(uuid4())
         self.capacity = capacity
@@ -364,7 +365,13 @@ class Worker:
         assert self.settings is not None
         interval = self.settings["heartbeatIntervalMs"] / 1000
 
-        while not self.stop.wait(interval):
+        while True:
+            self.heartbeat_now.wait(interval)
+            self.heartbeat_now.clear()
+
+            if self.stop.is_set():
+                return
+
             with self.lock:
                 active = [
                     aid for aid, slot in self.slots.items() if slot.future is not None and not slot.invalid
@@ -372,7 +379,8 @@ class Worker:
 
             try:
                 response = self.client.post(
-                    f"/internal/v1/workers/{self.id}/heartbeat", {"activeAttemptIds": active}
+                    f"/internal/v1/workers/{self.id}/heartbeat",
+                    {"activeAttemptIds": active, "draining": self.draining.is_set()},
                 )
 
                 assert response is not None
@@ -409,6 +417,8 @@ class Worker:
         if not self.draining.is_set():
             self.drain_started = time.monotonic()
             self.draining.set()
+            # The main thread may be blocked in a held claim; tell the scheduler from the other one.
+            self.heartbeat_now.set()
 
             event("worker_draining", worker_id=self.id, timeout_seconds=self.drain_timeout)
 
@@ -478,6 +488,7 @@ class Worker:
 
         finally:
             self.stop.set()
+            self.heartbeat_now.set()
 
             if self.heartbeat_thread:
                 self.heartbeat_thread.join(timeout=4)

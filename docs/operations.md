@@ -55,6 +55,15 @@ SCHEDULER_URL='http://127.0.0.1:8081' python -m scheduler.worker.runtime
 
 The API applies migrations; schedulers wait for the expected schema.
 
+## Stopping workers
+
+`SIGTERM` and `SIGINT` make a worker drain. It immediately sends a heartbeat marked as draining, after
+which no scheduler assigns it new work, not even through a claim that was already being held open. It
+then finishes and reports its active tasks. An idle worker can take up to `CLAIM_WAIT_MS` to exit. If the
+drain timeout passes first, the process exits and the unfinished task is recovered through its lease.
+
+Each scheduler holds at most 2,000 claims open. Workers beyond that poll every `POLL_INTERVAL_MS`.
+
 ## Migrations
 
 `scheduler/persistence/migrations/` holds the only source of schema changes. Each applied file is

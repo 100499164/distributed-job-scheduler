@@ -140,6 +140,9 @@ class Owner(WireModel):
 class Heartbeat(WireModel):
     active_attempt_ids: Annotated[list[UUID], Field(max_length=64)]
 
+    # Permanent for the session: once set, the worker receives no new assignments.
+    draining: bool = False
+
     @field_validator("active_attempt_ids")
     @classmethod
     def unique(cls, value: list[UUID]) -> list[UUID]:

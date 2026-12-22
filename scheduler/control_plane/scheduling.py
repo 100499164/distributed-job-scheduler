@@ -474,10 +474,11 @@ class Scheduler:
             c.execute(
                 """
                 UPDATE workers
-                SET last_heartbeat_at=%s
+                SET last_heartbeat_at=%s,
+                    draining=draining OR %s
                 WHERE id=%s
                 """,
-                (now, worker_id),
+                (now, request.draining, worker_id),
             )
 
             renewed, rejected = [], []
@@ -582,6 +583,10 @@ class Scheduler:
                 return self._assignment(previous_task, previous_attempt), "duplicate"
 
             self._session(worker, db_now(c))
+
+            # Checked under the worker lock, so it also stops claims held open before the shutdown.
+            if worker["draining"]:
+                raise Conflict("WORKER_DRAINING", "Worker is shutting down")
 
             occupied = required_row(
                 c.execute(

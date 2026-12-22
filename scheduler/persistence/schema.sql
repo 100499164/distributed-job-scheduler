@@ -216,6 +216,8 @@ CREATE TABLE workers (
     last_heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     offline_at TIMESTAMPTZ,
 
+    draining BOOLEAN NOT NULL DEFAULT false,
+
     CONSTRAINT workers_terminal_time
         CHECK (
             (status = 'OFFLINE')

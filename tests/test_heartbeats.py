@@ -3,8 +3,11 @@ from uuid import uuid4
 import pytest
 from test_completion import completion, setup_job
 
+from scheduler.config import Settings
 from scheduler.control_plane.domain import Conflict
-from scheduler.protocol.models import Heartbeat
+from scheduler.control_plane.jobs import Jobs
+from scheduler.control_plane.scheduling import Scheduler
+from scheduler.protocol.models import Claim, CreateJob, Heartbeat, Register
 
 pytestmark = pytest.mark.integration
 
@@ -126,3 +129,24 @@ def test_foreign_and_unknown_attempts_are_not_renewed(db):
         scheduler.heartbeat(worker, Heartbeat(activeAttemptIds=[]))
 
     assert error.value.code == "SESSION_EXPIRED"
+
+
+def test_draining_is_permanent_but_does_not_hide_an_earlier_assignment(db):
+    jobs, scheduler = Jobs(db, Settings()), Scheduler(db, Settings())
+    jobs.create(
+        CreateJob(name="drain", taskCount=2, payload={"fromInclusive": 2, "toExclusive": 100}), "drain"
+    )
+    worker = uuid4()
+    scheduler.register(Register(workerId=worker, hostname="test", version="1", capacity=2))
+
+    request = Claim(workerId=worker, claimRequestId=uuid4())
+    assignment = scheduler.claim(request)
+
+    scheduler.heartbeat(worker, Heartbeat(activeAttemptIds=[], draining=True))
+    scheduler.heartbeat(worker, Heartbeat(activeAttemptIds=[]))
+
+    # The response to the first claim may have been lost, so replaying it must still work.
+    assert scheduler.claim(request) == assignment
+    with pytest.raises(Conflict) as error:
+        scheduler.claim(Claim(workerId=worker, claimRequestId=uuid4()))
+    assert error.value.code == "WORKER_DRAINING"
