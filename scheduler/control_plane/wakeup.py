@@ -14,11 +14,14 @@ from redis import Redis, RedisError
 from redis.asyncio import Redis as AsyncRedis
 from redis.asyncio.retry import Retry as AsyncRetry
 from redis.backoff import NoBackoff
+from redis.exceptions import MaxConnectionsError
 from redis.retry import Retry
 
 from scheduler.observability import Metrics, event
 
 MAX_TOKENS = 256
+# Each waiter holds one connection; Redis accepts 10,000 clients by default.
+MAX_WAITERS = 2000
 TOKEN_TTL_SECONDS = 60
 TIMEOUT_SECONDS = 0.25
 RETRY_AFTER_SECONDS = 1
@@ -46,7 +49,11 @@ class Wakeup:
         )
         # BLPOP outlives any sensible socket timeout; wait() bounds it instead.
         self.waiting = AsyncRedis.from_url(
-            url, socket_connect_timeout=TIMEOUT_SECONDS, socket_timeout=None, retry=AsyncRetry(NoBackoff(), 0)
+            url,
+            max_connections=MAX_WAITERS,
+            socket_connect_timeout=TIMEOUT_SECONDS,
+            socket_timeout=None,
+            retry=AsyncRetry(NoBackoff(), 0),
         )
         self.retry_at = 0.0
 
@@ -81,6 +88,9 @@ class Wakeup:
                 # an empty claim.
                 await self.waiting.delete(*keys)
                 return True
+        except MaxConnectionsError:
+            # A local limit, not an outage: this worker polls and the others keep waiting.
+            return False
         except (RedisError, OSError) as exc:
             self._failed(exc)
             return False

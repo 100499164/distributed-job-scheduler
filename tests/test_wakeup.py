@@ -1,3 +1,4 @@
+import asyncio
 import time
 from urllib.error import URLError
 
@@ -6,6 +7,7 @@ from redis import Redis
 from test_capabilities import job
 
 from scheduler.config import Settings
+from scheduler.control_plane import wakeup as wakeup_module
 from scheduler.control_plane.jobs import Jobs
 from scheduler.control_plane.recovery import Recovery
 from scheduler.control_plane.scheduling import Scheduler
@@ -53,6 +55,50 @@ def test_sweep_signals_every_operation_with_ready_work(db, redis_url):
     assert redis.llen(key("MONTE_CARLO_PI")) == MAX_TOKENS
     assert redis.llen(key("RANGE_SUM")) == 3
     assert redis.llen(key("PRIME_COUNT")) == 0
+
+
+async def wait_together(wakeup, waiters, seconds):
+    """Return how long each of the simultaneous waits took."""
+
+    async def wait():
+        started = time.monotonic()
+        assert not await wakeup.wait(["RANGE_SUM"], seconds)
+        return time.monotonic() - started
+
+    try:
+        return await asyncio.gather(*(wait() for _ in range(waiters)))
+    finally:
+        await wakeup.close()
+
+
+@pytest.mark.integration
+def test_large_idle_pool_keeps_waiting(redis_url):
+    Redis.from_url(redis_url).flushall()
+    metrics = Metrics()
+
+    # More than the 100 connections that redis-py allows by default.
+    durations = asyncio.run(wait_together(Wakeup(redis_url, metrics), 150, 1))
+
+    assert min(durations) >= 0.9
+    assert metrics.registry.get_sample_value("scheduler_wakeup_errors_total") == 0
+
+
+@pytest.mark.integration
+def test_waiter_limit_only_affects_the_excess_waiters(redis_url, monkeypatch):
+    redis = Redis.from_url(redis_url)
+    redis.flushall()
+    monkeypatch.setattr(wakeup_module, "MAX_WAITERS", 2)
+    metrics = Metrics()
+    wakeup = Wakeup(redis_url, metrics)
+
+    durations = sorted(asyncio.run(wait_together(wakeup, 3, 1)))
+
+    assert durations[0] < 0.5
+    assert min(durations[1:]) >= 0.9
+    # A full pool is not an outage, so signals must keep flowing.
+    assert metrics.registry.get_sample_value("scheduler_wakeup_errors_total") == 0
+    wakeup.signal("RANGE_SUM", 1)
+    assert redis.llen(key("RANGE_SUM")) == 1
 
 
 def test_unreachable_redis_is_not_retried_on_every_signal():
