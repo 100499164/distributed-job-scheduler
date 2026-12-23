@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import pytest
-from conftest import eventually, free_port
+from cluster import eventually, free_port
 from test_faults import FAST
 
 from tools.client import call

@@ -2,7 +2,7 @@ import json
 from urllib.request import Request, urlopen
 
 import pytest
-from conftest import eventually
+from cluster import eventually
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
 

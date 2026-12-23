@@ -2,7 +2,7 @@ from threading import Event, Thread
 from uuid import uuid4
 
 import pytest
-from conftest import eventually
+from cluster import eventually
 from test_faults import FAST, DropOnce
 
 from scheduler.worker.runtime import Worker

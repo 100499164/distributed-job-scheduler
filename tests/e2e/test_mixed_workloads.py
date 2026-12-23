@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import eventually
+from cluster import eventually
 
 from scheduler.worker.runtime import Client, RemoteError
 from tools.client import call

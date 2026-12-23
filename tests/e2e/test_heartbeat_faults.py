@@ -2,7 +2,7 @@ import threading
 from uuid import UUID
 
 import pytest
-from conftest import eventually
+from cluster import eventually
 from test_end_to_end import create, get
 from test_faults import FAST
 

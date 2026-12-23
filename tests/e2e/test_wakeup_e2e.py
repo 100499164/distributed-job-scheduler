@@ -6,7 +6,7 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 import pytest
-from conftest import Cluster, eventually, free_port
+from cluster import Cluster, eventually, free_port
 from redis import Redis
 from test_end_to_end import get, sieve_count
 from testcontainers.community.redis import RedisContainer

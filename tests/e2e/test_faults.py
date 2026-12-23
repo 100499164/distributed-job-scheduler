@@ -3,7 +3,7 @@ from urllib.error import URLError
 from uuid import UUID, uuid4
 
 import pytest
-from conftest import eventually
+from cluster import eventually
 from test_end_to_end import create, get, sieve_count
 
 from scheduler.worker.runtime import Client, RemoteError, Worker
