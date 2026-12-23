@@ -17,16 +17,20 @@ from scheduler.protocol.models import Completion, CreateJob, PrimePayload
 
 def test_terminal_states_and_invalid_transitions():
     for entity, terminals, states in [
-        ("job", ["COMPLETED", "FAILED"], ["QUEUED", "RUNNING", "COMPLETED", "FAILED"]),
+        (
+            "job",
+            ["COMPLETED", "FAILED", "CANCELLED"],
+            ["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"],
+        ),
         (
             "task",
-            ["COMPLETED", "FAILED"],
-            ["QUEUED", "ASSIGNED", "RUNNING", "RETRY_WAIT", "COMPLETED", "FAILED"],
+            ["COMPLETED", "FAILED", "CANCELLED"],
+            ["QUEUED", "ASSIGNED", "RUNNING", "RETRY_WAIT", "COMPLETED", "FAILED", "CANCELLED"],
         ),
         (
             "attempt",
-            ["SUCCEEDED", "FAILED", "EXPIRED"],
-            ["ASSIGNED", "RUNNING", "SUCCEEDED", "FAILED", "EXPIRED"],
+            ["SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED"],
+            ["ASSIGNED", "RUNNING", "SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED"],
         ),
         ("worker", ["OFFLINE"], ["ONLINE", "OFFLINE"]),
     ]:

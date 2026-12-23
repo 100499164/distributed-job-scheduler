@@ -5,23 +5,35 @@ from datetime import datetime, timedelta
 from scheduler.persistence.database import Row
 
 EDGES = {
-    "job": {("QUEUED", "RUNNING"), ("RUNNING", "COMPLETED"), ("RUNNING", "FAILED")},
+    "job": {
+        ("QUEUED", "RUNNING"),
+        ("QUEUED", "CANCELLED"),
+        ("RUNNING", "COMPLETED"),
+        ("RUNNING", "FAILED"),
+        ("RUNNING", "CANCELLED"),
+    },
     "task": {
         ("QUEUED", "ASSIGNED"),
+        ("QUEUED", "CANCELLED"),
         ("RETRY_WAIT", "ASSIGNED"),
+        ("RETRY_WAIT", "CANCELLED"),
         ("ASSIGNED", "RUNNING"),
         ("ASSIGNED", "RETRY_WAIT"),
         ("ASSIGNED", "FAILED"),
+        ("ASSIGNED", "CANCELLED"),
         ("RUNNING", "COMPLETED"),
         ("RUNNING", "RETRY_WAIT"),
         ("RUNNING", "FAILED"),
+        ("RUNNING", "CANCELLED"),
     },
     "attempt": {
         ("ASSIGNED", "RUNNING"),
         ("ASSIGNED", "EXPIRED"),
+        ("ASSIGNED", "CANCELLED"),
         ("RUNNING", "SUCCEEDED"),
         ("RUNNING", "FAILED"),
         ("RUNNING", "EXPIRED"),
+        ("RUNNING", "CANCELLED"),
     },
     "worker": {("ONLINE", "OFFLINE")},
 }

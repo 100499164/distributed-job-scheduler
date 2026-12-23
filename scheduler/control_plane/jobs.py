@@ -8,7 +8,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from scheduler.config import Settings
-from scheduler.control_plane.domain import Conflict, fingerprint
+from scheduler.control_plane.domain import Conflict, fingerprint, transition
 from scheduler.persistence.database import Database, Hook, Row
 from scheduler.protocol.models import CreateJob, camel
 from scheduler.workloads.catalog import partitions
@@ -197,6 +197,47 @@ class Jobs:
     @staticmethod
     def _created(row: Row) -> Row:
         return wire({k: row[k] for k in ("id", "status", "task_count", "completed_tasks", "failed_tasks")})
+
+    def cancel(self, job_id: UUID) -> tuple[Row, bool]:
+        """Cancel a job, returning it and whether this call is the one that cancelled it.
+
+        Only the job row is locked and changed. Workers lock task, attempt and then job, so touching
+        the tasks here would invert that order and deadlock. Whoever locks the job first wins the race
+        between cancelling and completing it; workers and recovery sweeps then close the open tasks.
+        """
+
+        def transaction(c: Connection[Row]) -> bool:
+            job = c.execute("SELECT status FROM jobs WHERE id=%s FOR UPDATE", (job_id,)).fetchone()
+
+            if job is None:
+                raise Conflict("NOT_FOUND", "Identity not found", 404)
+
+            if job["status"] == "CANCELLED":
+                return False
+
+            if job["status"] in ("COMPLETED", "FAILED"):
+                raise Conflict("JOB_FINISHED", f"Job already finished ({job['status']})")
+
+            transition("job", job["status"], "CANCELLED")
+
+            c.execute(
+                """
+                UPDATE jobs
+                SET status='CANCELLED',
+                    finished_at=clock_timestamp(),
+                    cleanup_pending=true
+                WHERE id=%s
+                """,
+                (job_id,),
+            )
+
+            self.hook("cancel_before_commit", c)
+
+            return True
+
+        cancelled = self.db.run(transaction)
+
+        return self.job(job_id), cancelled
 
     def job(self, job_id: UUID) -> Row:
         return self._one(JOB_SELECT + " WHERE j.id=%s", (job_id,))

@@ -12,6 +12,8 @@ from scheduler.observability import event
 from scheduler.persistence.database import Row
 from scheduler.protocol.models import KNOWN_OPERATIONS
 
+CLEANUP_BATCH = 1000
+
 
 class Recovery:
     def __init__(self, scheduler: Scheduler, stop: Event | None = None) -> None:
@@ -86,22 +88,28 @@ class Recovery:
             if task["status"] != attempt["status"]:
                 raise RuntimeError("Active task/attempt invariant violation")
 
-            transition("attempt", attempt["status"], "EXPIRED")
+            if job["status"] == "CANCELLED":
+                state = "CANCELLED"
 
-            state = retry_state(task["attempt_count"], task["max_retries"], reason)
+                self.scheduler._close_cancelled(c, task, attempt, now)
 
-            c.execute(
-                """
-                UPDATE task_attempts
-                SET status='EXPIRED',
-                    finished_at=%s,
-                    error_code=%s
-                WHERE id=%s
-                """,
-                (now, reason, attempt_id),
-            )
+            else:
+                state = retry_state(task["attempt_count"], task["max_retries"], reason)
 
-            self.scheduler._finish_task(c, task, job, now, state, reason, jitter)
+                transition("attempt", attempt["status"], "EXPIRED")
+
+                c.execute(
+                    """
+                    UPDATE task_attempts
+                    SET status='EXPIRED',
+                        finished_at=%s,
+                        error_code=%s
+                    WHERE id=%s
+                    """,
+                    (now, reason, attempt_id),
+                )
+
+                self.scheduler._finish_task(c, task, job, now, state, reason, jitter)
 
             self.scheduler.hook("recovery_before_commit", c)
 
@@ -127,6 +135,46 @@ class Recovery:
             event("attempt_expired", **result)
 
         return result
+
+    def _clean_cancelled(self) -> None:
+        """Close the waiting tasks of cancelled jobs. Active ones are closed through their attempt."""
+        while not (self.stop and self.stop.is_set()):
+            closed = self.db.run(
+                lambda c: c.execute(
+                    """
+                    UPDATE tasks
+                    SET status='CANCELLED', finished_at=clock_timestamp()
+                    WHERE id IN (
+                        SELECT t.id
+                        FROM tasks t
+                        JOIN jobs j ON j.id = t.job_id
+                        WHERE j.cleanup_pending AND t.status IN ('QUEUED', 'RETRY_WAIT')
+                        LIMIT %s
+                        FOR UPDATE OF t SKIP LOCKED
+                    )
+                    """,
+                    (CLEANUP_BATCH,),
+                ).rowcount
+            )
+
+            if closed < CLEANUP_BATCH:
+                break
+
+        # No task of a cancelled job can be opened again, so once none is left the job is settled.
+        self.db.run(
+            lambda c: c.execute(
+                """
+                UPDATE jobs j
+                SET cleanup_pending=false
+                WHERE cleanup_pending AND NOT EXISTS (
+                    SELECT 1
+                    FROM tasks t
+                    WHERE t.job_id = j.id
+                        AND t.status IN ('QUEUED', 'RETRY_WAIT', 'ASSIGNED', 'RUNNING')
+                )
+                """
+            )
+        )
 
     def _signal_ready(self) -> None:
         """Signal retries whose backoff has elapsed and repair hints lost by Redis or a crash."""
@@ -219,6 +267,8 @@ class Recovery:
                     return
 
                 self.expire(attempt["id"])
+
+            self._clean_cancelled()
 
             # Detect active tasks that somehow lost their active attempt.
             corrupt = self.db.run(

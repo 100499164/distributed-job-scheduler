@@ -82,6 +82,10 @@ class Metrics:
 
         self.retries = Counter("scheduler_retries_total", "Scheduled retries", registry=self.registry)
 
+        self.cancellations = Counter(
+            "scheduler_jobs_cancelled_total", "Jobs cancelled by clients", registry=self.registry
+        )
+
         self.db_errors = Counter("scheduler_database_errors_total", "Database errors", registry=self.registry)
 
         self.wakeup_errors = Counter(
@@ -157,7 +161,7 @@ class Metrics:
 
         counts = {row["status"]: row["n"] for row in tasks}
 
-        for state in ("QUEUED", "ASSIGNED", "RUNNING", "RETRY_WAIT", "COMPLETED", "FAILED"):
+        for state in ("QUEUED", "ASSIGNED", "RUNNING", "RETRY_WAIT", "COMPLETED", "FAILED", "CANCELLED"):
             self.tasks.labels(state).set(counts.get(state, 0))
 
         self.workers.set(workers["n"])

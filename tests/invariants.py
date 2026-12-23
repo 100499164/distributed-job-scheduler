@@ -74,6 +74,34 @@ def assert_invariants(db):
             GROUP BY j.id
             HAVING (j.last_assigned_at IS NULL) <> (count(a.id) = 0)
         """,
+        "cancelled_job_settled": """
+            SELECT j.id
+            FROM jobs j
+            JOIN tasks t
+                ON t.job_id = j.id
+            WHERE j.status = 'CANCELLED'
+                AND NOT j.cleanup_pending
+                AND t.status IN ('QUEUED', 'RETRY_WAIT', 'ASSIGNED', 'RUNNING')
+        """,
+        "no_success_after_cancellation": """
+            SELECT a.id
+            FROM task_attempts a
+            JOIN tasks t
+                ON t.id = a.task_id
+            JOIN jobs j
+                ON j.id = t.job_id
+            WHERE j.status = 'CANCELLED'
+                AND a.status = 'SUCCEEDED'
+                AND a.finished_at > j.finished_at
+        """,
+        "cancelled_tasks_only_in_cancelled_jobs": """
+            SELECT t.id
+            FROM tasks t
+            JOIN jobs j
+                ON j.id = t.job_id
+            WHERE t.status = 'CANCELLED'
+                AND j.status <> 'CANCELLED'
+        """,
         "job_counters": """
             SELECT j.id
             FROM jobs j

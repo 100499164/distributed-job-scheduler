@@ -333,13 +333,24 @@ def create_app(role=None, dsn=None, settings=None):
             request: Request,
             limit: Annotated[int, Query(ge=1, le=200)] = 50,
             cursor: str | None = None,
-            status: Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED"] | None = None,
+            status: Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"] | None = None,
         ):
             return jobs(request).list_jobs(limit, cursor, status)
 
         @app.get("/v1/jobs/{job_id}")
         def get_job(request: Request, job_id: UUID):
             return jobs(request).job(job_id)
+
+        @app.post("/v1/jobs/{job_id}/cancel")
+        def cancel_job(request: Request, job_id: UUID):
+            result, cancelled = jobs(request).cancel(job_id)
+
+            if cancelled:
+                metrics.cancellations.inc()
+
+                event("job_cancelled", job_id=job_id, new_state="CANCELLED")
+
+            return result
 
         @app.get("/v1/jobs/{job_id}/tasks")
         def list_tasks(

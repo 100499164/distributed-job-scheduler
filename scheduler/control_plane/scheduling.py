@@ -181,11 +181,35 @@ class Scheduler:
 
         return result
 
+    @staticmethod
+    def _cancelled(c: Connection[Row], job_ids: list[UUID]) -> set[UUID]:
+        # Needs no lock: a cancelled job never changes state again.
+        rows = c.execute("SELECT id FROM jobs WHERE id=ANY(%s) AND status='CANCELLED'", (job_ids,)).fetchall()
+
+        return {row["id"] for row in rows}
+
+    def _close_cancelled(self, c: Connection[Row], task: Row, attempt: Row, now: datetime) -> None:
+        """Close an attempt of a cancelled job, which frees the worker's slot."""
+        if attempt["status"] not in ("ASSIGNED", "RUNNING"):
+            return
+
+        transition("attempt", attempt["status"], "CANCELLED")
+        transition("task", task["status"], "CANCELLED")
+
+        c.execute(
+            "UPDATE task_attempts SET status='CANCELLED', finished_at=%s WHERE id=%s", (now, attempt["id"])
+        )
+        c.execute("UPDATE tasks SET status='CANCELLED', finished_at=%s WHERE id=%s", (now, task["id"]))
+
     def start(self, attempt_id: UUID, owner: UUID) -> Row:
-        def transaction(c: Connection[Row]) -> Row:
+        def transaction(c: Connection[Row]) -> Row | None:
             worker, task, attempt = self._attempt(c, attempt_id, owner)
 
             now = db_now(c)
+
+            if self._cancelled(c, [task["job_id"]]):
+                self._close_cancelled(c, task, attempt, now)
+                return None
 
             self._valid(worker, task, attempt, now, {"ASSIGNED", "RUNNING"})
 
@@ -235,6 +259,10 @@ class Scheduler:
             }
 
         result = self.db.run(transaction)
+
+        # Raised after the commit, because raising inside the transaction would undo the closing.
+        if result is None:
+            raise Conflict("JOB_CANCELLED", "Job was cancelled")
 
         event("attempt_started", worker_id=owner, attempt_id=attempt_id, new_state="RUNNING")
 
@@ -353,6 +381,10 @@ class Scheduler:
 
             now = db_now(c)
 
+            if job["status"] == "CANCELLED":
+                self._close_cancelled(c, task, attempt, now)
+                return {}, "cancelled"
+
             self._valid(worker, task, attempt, now, {"RUNNING"})
 
             if request.result is not None:
@@ -405,6 +437,9 @@ class Scheduler:
         self.hook("completion_after_commit", None)
 
         self.metrics.operations.labels("completion", outcome).inc()
+
+        if outcome == "cancelled":
+            raise Conflict("JOB_CANCELLED", "Job was cancelled")
 
         if outcome == "RETRY_WAIT":
             self.metrics.retries.inc()
@@ -465,7 +500,9 @@ class Scheduler:
 
             owners = {a["id"]: a["worker_id"] for a in identities}
 
-            task_states = {t["id"]: t["status"] for t in tasks}
+            tasks_by_id = {t["id"]: t for t in tasks}
+
+            cancelled = self._cancelled(c, [t["job_id"] for t in tasks])
 
             now = db_now(c)
 
@@ -495,10 +532,14 @@ class Scheduler:
                 elif a is None or a["status"] != "RUNNING":
                     reason = "NOT_RUNNING"
 
+                elif tasks_by_id[a["task_id"]]["job_id"] in cancelled:
+                    reason = "JOB_CANCELLED"
+                    self._close_cancelled(c, tasks_by_id[a["task_id"]], a, now)
+
                 elif not attempt_valid(a, now):
                     reason = "EXPIRED"
 
-                elif task_states[a["task_id"]] != "RUNNING":
+                elif tasks_by_id[a["task_id"]]["status"] != "RUNNING":
                     reason = "INVARIANT_VIOLATION"
 
                 else:
@@ -603,22 +644,17 @@ class Scheduler:
             if occupied >= worker["capacity"]:
                 raise Conflict("CAPACITY_EXHAUSTED", "Reconcile local slots; do not register a new identity")
 
-            task = select_task(c, worker["supported_operations"])
+            while True:
+                task = select_task(c, worker["supported_operations"])
 
-            if task is None:
-                return None, "empty"
+                if task is None:
+                    return None, "empty"
 
-            job = required_row(
-                c.execute(
-                    """
-                    SELECT *
-                    FROM jobs
-                    WHERE id=%s
-                    FOR UPDATE
-                    """,
-                    (task["job_id"],),
-                ).fetchone()
-            )
+                job = self._job(c, task["job_id"])
+
+                # Cancelled between selecting the task and locking its job: the next selection sees it.
+                if job["status"] != "CANCELLED":
+                    break
 
             if job["status"] not in ("QUEUED", "RUNNING"):
                 raise Conflict("INVARIANT_VIOLATION", "Eligible task belongs to a terminal job", 503)

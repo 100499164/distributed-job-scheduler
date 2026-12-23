@@ -27,7 +27,8 @@ CREATE TABLE jobs (
                 'QUEUED',
                 'RUNNING',
                 'COMPLETED',
-                'FAILED'
+                'FAILED',
+                'CANCELLED'
             )
         ),
 
@@ -56,6 +57,14 @@ CREATE TABLE jobs (
     last_assigned_at TIMESTAMPTZ,
     result JSONB,
 
+    cleanup_pending BOOLEAN NOT NULL DEFAULT false,
+
+    CONSTRAINT jobs_cleanup
+        CHECK (
+            NOT cleanup_pending
+            OR status = 'CANCELLED'
+        ),
+
     CONSTRAINT jobs_result
         CHECK (
             (status = 'COMPLETED')
@@ -70,13 +79,15 @@ CREATE TABLE jobs (
 
     CONSTRAINT jobs_terminal_time
         CHECK (
-            (status IN ('COMPLETED', 'FAILED'))
+            (status IN ('COMPLETED', 'FAILED', 'CANCELLED'))
             =
             (finished_at IS NOT NULL)
         ),
 
     CONSTRAINT jobs_start_time
         CHECK (
+            status = 'CANCELLED'
+            OR
             (status = 'QUEUED')
             =
             (started_at IS NULL)
@@ -127,7 +138,8 @@ CREATE TABLE tasks (
                 'RUNNING',
                 'RETRY_WAIT',
                 'COMPLETED',
-                'FAILED'
+                'FAILED',
+                'CANCELLED'
             )
         ),
 
@@ -155,6 +167,8 @@ CREATE TABLE tasks (
 
     CONSTRAINT tasks_reserved_before_execution
         CHECK (
+            status = 'CANCELLED'
+            OR
             (status = 'QUEUED')
             =
             (attempt_count = 0)
@@ -162,7 +176,7 @@ CREATE TABLE tasks (
 
     CONSTRAINT tasks_terminal_time
         CHECK (
-            (status IN ('COMPLETED', 'FAILED'))
+            (status IN ('COMPLETED', 'FAILED', 'CANCELLED'))
             =
             (finished_at IS NOT NULL)
         ),
@@ -271,7 +285,8 @@ CREATE TABLE task_attempts (
                 'RUNNING',
                 'SUCCEEDED',
                 'FAILED',
-                'EXPIRED'
+                'EXPIRED',
+                'CANCELLED'
             )
         ),
 
@@ -305,7 +320,7 @@ CREATE TABLE task_attempts (
 
     CONSTRAINT attempts_terminal_time
         CHECK (
-            (status IN ('SUCCEEDED', 'FAILED', 'EXPIRED'))
+            (status IN ('SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED'))
             =
             (finished_at IS NOT NULL)
         ),
@@ -425,6 +440,11 @@ CREATE INDEX jobs_fair_order
         id
     )
     WHERE status IN ('QUEUED', 'RUNNING');
+
+
+CREATE INDEX jobs_cleanup_pending
+    ON jobs(id)
+    WHERE cleanup_pending;
 
 
 CREATE INDEX jobs_created
