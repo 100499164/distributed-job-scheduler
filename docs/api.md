@@ -25,6 +25,17 @@ returns the original job; the same key with a different body returns `409 IDEMPO
 Ranges are half-open and split evenly, without gaps, overlaps or empty partitions. Monte Carlo is
 deterministic for a given seed and task count.
 
+## Cancelling a job
+
+`POST /v1/jobs/{id}/cancel` returns the cancelled job. Repeating it is harmless. A job that already
+completed or failed returns `409 JOB_FINISHED`, and its result stands.
+
+The job is `CANCELLED` as soon as the request returns: no more of its tasks are assigned and no later
+result is accepted. Its open tasks change to `CANCELLED` shortly afterwards. Tasks that had already
+completed keep their results, but the job itself has none.
+
+Submitting again with the same `Idempotency-Key` returns the cancelled job. Use a new key to run it again.
+
 ## Reading state
 
 ```text

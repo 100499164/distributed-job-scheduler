@@ -30,6 +30,7 @@ transaction. Redis can be flushed or killed mid-job and the only effect is laten
 - A worker that lost its lease cannot publish a result, even if it finishes the computation.
 - Every worker request can be repeated safely after a lost response, on any scheduler.
 - Retries are bounded, with exponential backoff and jitter.
+- Cancelling and completing a job have exactly one winner; after a cancellation no result is accepted.
 - Fairness between jobs is approximate: concurrent claims may observe the same order.
 
 ## What happens when something fails
@@ -41,6 +42,7 @@ transaction. Redis can be flushed or killed mid-job and the only effect is laten
 | Response to a worker is lost    | The worker repeats the request with the same identity and gets the original answer        |
 | Redis dies or loses its data    | Workers go back to polling every 500 ms; no attempt is lost                               |
 | One of several schedulers dies  | Workers move to the next URL and keep their leases                                        |
+| Worker dies in a cancelled job  | Its attempt is closed without a retry                                                     |
 | Every scheduler is down         | Workers keep computing and retry; leases that expire meanwhile are recovered on restart   |
 | PostgreSQL dies                 | **Everything stops** until it returns. It is a single point of failure in this deployment |
 
@@ -86,6 +88,11 @@ PostgreSQL. The same path wakes workers when a retry's backoff elapses.
 
 **Leases.** Heartbeats renew the worker session and its active leases, never past an absolute deadline.
 All time comparisons use the PostgreSQL clock, so clock skew between machines does not matter.
+
+**Cancelling.** Cancellation locks and changes only the job row. Touching its tasks as well would take
+locks in the opposite order to a completion and could deadlock. Whoever locks the job first wins; the
+rest converges. Running workers learn from their next heartbeat, so they may keep computing for up to 5 s
+by default, and recovery sweeps close the tasks that were still queued.
 
 **Locking.** Transactions lock in the order worker, task, attempt, job. Recovery picks candidates
 without locks and checks each one again after locking it, so several schedulers can sweep at once.
@@ -162,5 +169,5 @@ python demos/capability_showcase.py                  # specialized workers, in a
 
 ## Limitations
 
-No job cancellation, priorities, authentication or history cleanup, and no PostgreSQL high availability.
+No priorities, authentication or history cleanup, and no PostgreSQL high availability.
 Workers are assumed to run on a trusted network.
