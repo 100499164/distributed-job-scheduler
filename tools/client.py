@@ -5,7 +5,7 @@ import time
 from urllib.request import Request, urlopen
 
 
-def call(base, path, body=None, key=None):
+def call(base, path, body=None, key=None, timeout=10):
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Idempotency-Key"] = key
@@ -15,7 +15,7 @@ def call(base, path, body=None, key=None):
         headers=headers,
         method="POST" if body is not None else "GET",
     )
-    with urlopen(request, timeout=10) as response:
+    with urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 

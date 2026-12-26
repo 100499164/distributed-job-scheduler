@@ -25,11 +25,12 @@ include = ["scheduler*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not mutants'"
 markers = [
     "integration: real PostgreSQL",
     "e2e: real HTTP processes",
-    "fault: controlled failure injection"
+    "fault: controlled failure injection",
+    "mutants: chaos runs against schedulers broken on purpose (minutes; select with -m mutants)"
 ]
 filterwarnings = [
     'ignore:The @wait_container_is_ready decorator is deprecated.*:DeprecationWarning:testcontainers.*'

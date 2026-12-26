@@ -74,7 +74,7 @@ class Cluster:
     def start_scheduler(self):
         self.scheduler = self.spawn_scheduler(self.scheduler_port)
 
-    def spawn_scheduler(self, port):
+    def spawn_scheduler(self, port, wait=True):
         process = self.spawn(
             "scheduler",
             [
@@ -90,7 +90,8 @@ class Cluster:
             ],
             {"ROLE": "scheduler"},
         )
-        self.ready(f"http://127.0.0.1:{port}")
+        if wait:
+            self.ready(f"http://127.0.0.1:{port}")
         return process
 
     def worker(self, name="worker"):

@@ -1,4 +1,5 @@
-def assert_invariants(db):
+def violations(db):
+    """Return the names of the invariants that the stored state breaks."""
     checks = {
         "capability_compatibility": """
             SELECT a.id
@@ -120,5 +121,9 @@ def assert_invariants(db):
     }
 
     # Every query returns rows only when an invariant has been violated.
-    for name, query in checks.items():
-        assert db.run(lambda c: c.execute(query).fetchall()) == [], f"Persistent invariant violated: {name}"
+    return [name for name, query in checks.items() if db.run(lambda c: c.execute(query).fetchall())]
+
+
+def assert_invariants(db):
+    broken = violations(db)
+    assert not broken, f"Persistent invariants violated: {broken}"
