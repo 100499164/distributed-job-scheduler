@@ -158,8 +158,17 @@ python -m pytest
 ```
 
 Tests start PostgreSQL and Redis with Testcontainers. After each database test, a set of
-[invariants](tests/invariants.py) is checked against the stored state. To see failures on a running
-Compose deployment:
+[invariants](tests/invariants.py) is checked against the stored state.
+
+A [chaos test](docs/testing.md) runs random requests and overlapping faults (killed and frozen processes,
+partitions, lost and repeated messages) against real processes, and checks the guarantees above from what
+the clients saw. It is itself tested with four schedulers broken on purpose:
+
+```sh
+python -m tests.chaos.runner --seed 7
+```
+
+To see failures on a running Compose deployment:
 
 ```sh
 python benchmarks/faults.py --fault worker           # also: scheduler-short, scheduler-long, redis
