@@ -19,6 +19,12 @@ jobs:
         with:
           name: coverage
           path: verification/coverage.xml
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos
+          path: verification/chaos
+          if-no-files-found: ignore
       - run: docker compose config --quiet
       - run: docker compose up --build -d --wait
       - run: python demos/demo.py
