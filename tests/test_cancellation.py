@@ -220,11 +220,13 @@ def test_concurrent_traffic_and_cancellations_do_not_deadlock(db, services):
     created = [job(jobs, "RANGE_SUM", 12) for _ in range(12)]
     count = "SELECT deadlocks AS n FROM pg_stat_database WHERE datname=current_database()"
     before = db.run(lambda c: c.execute(count).fetchone())["n"]
-    stop = Event()
+    stop, first_cancelled = Event(), Event()
     allowed = {None, "JOB_CANCELLED", "STALE_ATTEMPT"}
 
     def work():
         worker = register(scheduler)
+        # Otherwise fast workers could finish every job before any is cancelled.
+        assert first_cancelled.wait(10)
         while assignment := claim(scheduler, worker):
             attempt = assignment["attemptId"]
             assert outcome(lambda: scheduler.start(attempt, worker)) in allowed
@@ -236,11 +238,15 @@ def test_concurrent_traffic_and_cancellations_do_not_deadlock(db, services):
             Recovery(scheduler).sweep()
 
     def cancel():
-        for item in created[::2]:
-            time.sleep(0.02)
+        jobs.cancel(created[0]["id"])
+        first_cancelled.set()
+        for item in created[2::2]:
+            time.sleep(0.01)
             assert outcome(lambda: jobs.cancel(item["id"])) in {None, "JOB_FINISHED"}
 
-    with ThreadPoolExecutor() as pool:
+    # Two sweeps, six workers and the client. The default size depends on the CPUs: with four, the client
+    # would not start until a worker had finished.
+    with ThreadPoolExecutor(max_workers=9) as pool:
         sweeping = [pool.submit(sweep) for _ in range(2)]
         try:
             for future in [pool.submit(work) for _ in range(6)] + [pool.submit(cancel)]:
@@ -255,7 +261,8 @@ def test_concurrent_traffic_and_cancellations_do_not_deadlock(db, services):
     assert db.run(lambda c: c.execute(count).fetchone())["n"] == before
     states = [jobs.job(item["id"])["status"] for item in created]
     assert set(states[1::2]) == {"COMPLETED"}
-    assert "CANCELLED" in states[::2]
+    assert states[0] == "CANCELLED"
+    assert set(states[2::2]) <= {"CANCELLED", "COMPLETED"}
 
 
 def test_http_endpoint(db, dsn):
