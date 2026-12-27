@@ -25,6 +25,8 @@ MAX_WAITERS = 2000
 TOKEN_TTL_SECONDS = 60
 TIMEOUT_SECONDS = 0.25
 RETRY_AFTER_SECONDS = 1
+PROBE_INTERVAL_SECONDS = 0.5
+PROBE_TIMEOUT_SECONDS = 0.5
 
 # Top up to the requested level instead of appending, so repeating a signal is harmless.
 TOP_UP = """
@@ -47,7 +49,7 @@ class Wakeup:
             socket_timeout=TIMEOUT_SECONDS,
             retry=Retry(NoBackoff(), 0),
         )
-        # BLPOP outlives any sensible socket timeout; wait() bounds it instead.
+        # BLPOP outlives any sensible socket timeout; _probe() notices when Redis stops answering.
         self.waiting = AsyncRedis.from_url(
             url,
             max_connections=MAX_WAITERS,
@@ -55,6 +57,11 @@ class Wakeup:
             socket_timeout=None,
             retry=AsyncRetry(NoBackoff(), 0),
         )
+        self.probing = AsyncRedis.from_url(
+            url, socket_connect_timeout=TIMEOUT_SECONDS, retry=AsyncRetry(NoBackoff(), 0)
+        )
+        self.probe: asyncio.Task[None] | None = None
+        self.deadlines: set[asyncio.Timeout] = set()
         self.retry_at = 0.0
 
     def _available(self) -> bool:
@@ -74,27 +81,58 @@ class Wakeup:
         except (RedisError, OSError) as exc:
             self._failed(exc)
 
+    async def _probe(self) -> None:
+        """Release every waiting claim as soon as Redis stops answering.
+
+        One probe serves all of them. Splitting each BLPOP into short ones would also find out, but
+        with 1,000 waiters that alone made a healthy Redis miss its deadlines.
+        """
+        while self.deadlines:
+            try:
+                async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
+                    await self.probing.ping()
+            except (RedisError, OSError) as exc:
+                if self._available():
+                    self._failed(exc)
+                now = asyncio.get_running_loop().time()
+                for deadline in self.deadlines:
+                    if not deadline.expired():
+                        deadline.reschedule(now)
+                return
+            await asyncio.sleep(PROBE_INTERVAL_SECONDS)
+
     async def wait(self, operations: Sequence[str], seconds: float) -> bool:
         """Return True when there may be work, False on timeout or if Redis is unavailable."""
         if not self._available():
             return False
         keys = [key(operation) for operation in operations]
         try:
-            async with asyncio.timeout(seconds + TIMEOUT_SECONDS * 2):
-                if await self.waiting.blpop(keys, timeout=seconds) is None:
-                    return False
-                # The caller claims after this, so it sees all work signalled by the deleted tokens;
-                # later work leaves new ones. Otherwise leftovers of a finished job would each cost
-                # an empty claim.
-                await self.waiting.delete(*keys)
-                return True
+            async with asyncio.timeout(seconds + TIMEOUT_SECONDS * 2) as deadline:
+                self.deadlines.add(deadline)
+                if self.probe is None or self.probe.done():
+                    self.probe = asyncio.create_task(self._probe())
+                try:
+                    if await self.waiting.blpop(keys, timeout=seconds) is None:
+                        return False
+                    # The caller claims after this, so it sees all work signalled by the deleted tokens;
+                    # later work leaves new ones. Otherwise leftovers of a finished job would each cost
+                    # an empty claim.
+                    await self.waiting.delete(*keys)
+                    return True
+                finally:
+                    self.deadlines.discard(deadline)
         except MaxConnectionsError:
             # A local limit, not an outage: this worker polls and the others keep waiting.
             return False
         except (RedisError, OSError) as exc:
-            self._failed(exc)
+            # All waiters fail together, but it is a single outage.
+            if self._available():
+                self._failed(exc)
             return False
 
     async def close(self) -> None:
+        if self.probe:
+            self.probe.cancel()
         self.sync.close()
+        await self.probing.aclose()
         await self.waiting.aclose()

@@ -1,10 +1,12 @@
 import asyncio
+import socket
 import time
 from urllib.error import URLError
 
 import pytest
 from redis import Redis
 from test_capabilities import job
+from testcontainers.community.redis import RedisContainer
 
 from scheduler.config import Settings
 from scheduler.control_plane import wakeup as wakeup_module
@@ -99,6 +101,65 @@ def test_waiter_limit_only_affects_the_excess_waiters(redis_url, monkeypatch):
     assert metrics.registry.get_sample_value("scheduler_wakeup_errors_total") == 0
     wakeup.signal("RANGE_SUM", 1)
     assert redis.llen(key("RANGE_SUM")) == 1
+
+
+def errors(metrics):
+    return metrics.registry.get_sample_value("scheduler_wakeup_errors_total")
+
+
+def test_redis_that_accepts_but_never_answers_does_not_hold_claims():
+    metrics = Metrics()
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        wakeup = Wakeup(f"redis://127.0.0.1:{silent.getsockname()[1]}/0", metrics)
+        durations = asyncio.run(wait_together(wakeup, 20, 5))
+
+    assert max(durations) < 1.2
+    # One outage, however many claims were waiting.
+    assert errors(metrics) == 1
+
+
+@pytest.mark.integration
+def test_redis_freezing_during_a_wait_releases_the_claims():
+    metrics = Metrics()
+    with RedisContainer("redis:8.4.0-alpine") as redis:
+        container = redis.get_wrapped_container()
+        url = f"redis://{redis.get_container_host_ip()}:{redis.get_exposed_port(6379)}/0"
+
+        async def freeze():
+            await asyncio.sleep(1)
+            await asyncio.to_thread(container.pause)
+            return time.monotonic()
+
+        async def scenario():
+            started = time.monotonic()
+            durations, frozen = await asyncio.gather(wait_together(Wakeup(url, metrics), 20, 5), freeze())
+            return min(durations), started + max(durations) - frozen
+
+        try:
+            shortest, released_after = asyncio.run(scenario())
+        finally:
+            container.unpause()
+
+    assert shortest >= 1
+    assert released_after < 1.2
+    assert errors(metrics) == 1
+
+
+@pytest.mark.integration
+def test_signal_late_in_a_wait_still_wakes_at_once(redis_url):
+    Redis.from_url(redis_url).flushall()
+    wakeup = Wakeup(redis_url, Metrics())
+
+    async def scenario():
+        waiting = asyncio.create_task(wakeup.wait(["RANGE_SUM"], 5))
+        await asyncio.sleep(1.7)
+        started = time.monotonic()
+        await asyncio.to_thread(wakeup.signal, "RANGE_SUM", 1)
+        assert await waiting
+        await wakeup.close()
+        return time.monotonic() - started
+
+    assert asyncio.run(scenario()) < 0.2
 
 
 def test_unreachable_redis_is_not_retried_on_every_signal():

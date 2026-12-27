@@ -41,6 +41,7 @@ transaction. Redis can be flushed or killed mid-job and the only effect is laten
 | Worker stalls, then finishes    | Its late result is rejected with `409`; the newer attempt wins                            |
 | Response to a worker is lost    | The worker repeats the request with the same identity and gets the original answer        |
 | Redis dies or loses its data    | Workers go back to polling every 500 ms; no attempt is lost                               |
+| Redis hangs without closing     | Noticed within a second by a periodic probe; then the same as above                       |
 | One of several schedulers dies  | Workers move to the next URL and keep their leases                                        |
 | Worker dies in a cancelled job  | Its attempt is closed without a retry                                                     |
 | Every scheduler is down         | Workers keep computing and retry; leases that expire meanwhile are recovered on restart   |
