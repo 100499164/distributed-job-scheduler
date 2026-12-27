@@ -100,7 +100,7 @@ class ProtocolMiddleware:
                 try:
                     json.loads(body, object_pairs_hook=unique, parse_constant=invalid_constant)
 
-                except (ValueError, UnicodeError):
+                except (ValueError, UnicodeError, RecursionError):
                     return await error_response("INVALID_JSON", "Malformed or ambiguous JSON", 400)(
                         scope, receive, send_with_id
                     )

@@ -59,3 +59,11 @@ def test_http_contracts(db, dsn):
         assert client.post("/internal/v1/claims", json={}).status_code == 404
 
         assert client.get("/metrics").status_code == 200
+
+
+def test_deeply_nested_json_is_a_client_error():
+    # Rejected before reaching the database, so none is needed.
+    client = TestClient(create_app("api", "postgresql://127.0.0.1:1/unused"), raise_server_exceptions=False)
+    headers = {"Content-Type": "application/json"}
+    response = client.post("/v1/jobs", content="[" * 60_000, headers=headers)
+    assert (response.status_code, response.json()["code"]) == (400, "INVALID_JSON")
