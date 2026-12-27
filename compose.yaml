@@ -80,6 +80,9 @@ services:
       DEFAULT_MAX_RETRIES: ${DEFAULT_MAX_RETRIES:-3}
     ports:
       - "127.0.0.1:8081:8080"
+    # Every held claim uses two file descriptors; the usual limit of 1,024 allows only 384 of them.
+    ulimits:
+      nofile: 8192
     networks: [backend, public]
     depends_on:
       api:

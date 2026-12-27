@@ -96,6 +96,44 @@ def test_waiting_claim_receives_new_job_and_empty_wait_expires(redis_cluster):
     assert elapsed < 2
 
 
+def test_idle_pool_beyond_the_descriptor_limit_does_not_block_heartbeats(db, dsn, redis_url, tmp_path):
+    resource = pytest.importorskip("resource", reason="needs POSIX process limits")
+
+    # These workers send no heartbeats while the pool fills up, so their sessions must outlast that.
+    cluster = Cluster(dsn, tmp_path, {**FAST, "WORKER_TIMEOUT_MS": "60000", "REDIS_URL": redis_url})
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        cluster.start_api()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (512, hard))
+        try:
+            cluster.start_scheduler()  # Inherits the limit.
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+        client = Client(cluster.scheduler_url)
+        workers = [register(client)[0] for _ in range(300)]
+
+        with ThreadPoolExecutor(max_workers=300) as pool:
+            waiting = []
+            for worker in workers:
+                # Two descriptors each, more than the scheduler has. Not in a burst, where the failed
+                # Redis connections would free descriptors by themselves.
+                waiting.append(pool.submit(waiting_claim, client, worker))
+                time.sleep(0.005)
+            held = sum(not future.done() for future in waiting)
+
+            for worker in workers[:20]:
+                started = time.monotonic()
+                client.post(f"/internal/v1/workers/{worker}/heartbeat", {"activeAttemptIds": []})
+                # Without free descriptors it gets no answer at all and the client gives up after 3 s.
+                assert time.monotonic() - started < 2
+            assert all(future.result()[0] is None for future in waiting)
+    finally:
+        cluster.close()
+
+    assert held >= 100
+
+
 def test_waiting_claim_receives_retry_when_its_backoff_elapses(redis_cluster):
     client = Client(redis_cluster.scheduler_url)
     create(redis_cluster.api_url, count=1, end=100)

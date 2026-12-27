@@ -1,6 +1,9 @@
 import asyncio
 import socket
+import subprocess
+import sys
 import time
+from types import SimpleNamespace
 from urllib.error import URLError
 
 import pytest
@@ -160,6 +163,26 @@ def test_signal_late_in_a_wait_still_wakes_at_once(redis_url):
         return time.monotonic() - started
 
     assert asyncio.run(scenario()) < 0.2
+
+
+@pytest.mark.parametrize("limit, waiters", [(1024, 384), (8192, 2000), (100, 1), (-1, 2000)])
+def test_waiters_leave_file_descriptors_for_other_requests(monkeypatch, limit, waiters):
+    # -1 is RLIM_INFINITY.
+    fake = SimpleNamespace(RLIMIT_NOFILE=7, RLIM_INFINITY=-1, getrlimit=lambda kind: (limit, -1))
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    assert wakeup_module.max_waiters() == waiters
+
+
+def test_app_starts_where_descriptor_limits_do_not_exist():
+    code = """
+import sys
+sys.modules["resource"] = None  # Importing it fails, as on Windows.
+import scheduler.control_plane.app
+from scheduler.control_plane.wakeup import max_waiters
+print(max_waiters())
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert (result.returncode, result.stdout.strip()) == (0, "384"), result.stderr
 
 
 def test_unreachable_redis_is_not_retried_on_every_signal():

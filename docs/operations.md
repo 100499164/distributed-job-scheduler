@@ -62,7 +62,9 @@ which no scheduler assigns it new work, not even through a claim that was alread
 then finishes and reports its active tasks. An idle worker can take up to `CLAIM_WAIT_MS` to exit. If the
 drain timeout passes first, the process exits and the unfinished task is recovered through its lease.
 
-Each scheduler holds at most 2,000 claims open. Workers beyond that poll every `POLL_INTERVAL_MS`.
+Each scheduler holds at most 2,000 claims open. Each one uses two file descriptors, so a lower process
+limit reduces the maximum to `(limit - 256) / 2`: 384 claims with the usual 1,024. Compose sets 8,192.
+Workers beyond the maximum poll every `POLL_INTERVAL_MS`.
 
 ## Migrations
 

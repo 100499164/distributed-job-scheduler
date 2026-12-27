@@ -20,8 +20,9 @@ from redis.retry import Retry
 from scheduler.observability import Metrics, event
 
 MAX_TOKENS = 256
-# Each waiter holds one connection; Redis accepts 10,000 clients by default.
 MAX_WAITERS = 2000
+# File descriptors kept for heartbeats, completions, PostgreSQL and the rest of the process.
+RESERVED_DESCRIPTORS = 256
 TOKEN_TTL_SECONDS = 60
 TIMEOUT_SECONDS = 0.25
 RETRY_AFTER_SECONDS = 1
@@ -40,6 +41,24 @@ def key(operation: str) -> str:
     return "ready:" + operation
 
 
+def max_waiters() -> int:
+    """How many claims may wait without starving other requests of file descriptors.
+
+    Each waiter holds two: its HTTP connection and its Redis connection.
+    """
+    try:
+        import resource
+    except ImportError:
+        # Windows has no such limit to read, so assume the usual one.
+        limit = 1024
+    else:
+        limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if limit == resource.RLIM_INFINITY:
+            return MAX_WAITERS
+
+    return max(1, min(MAX_WAITERS, (limit - RESERVED_DESCRIPTORS) // 2))
+
+
 class Wakeup:
     def __init__(self, url: str, metrics: Metrics) -> None:
         self.metrics = metrics
@@ -52,7 +71,7 @@ class Wakeup:
         # BLPOP outlives any sensible socket timeout; _probe() notices when Redis stops answering.
         self.waiting = AsyncRedis.from_url(
             url,
-            max_connections=MAX_WAITERS,
+            max_connections=max_waiters(),
             socket_connect_timeout=TIMEOUT_SECONDS,
             socket_timeout=None,
             retry=AsyncRetry(NoBackoff(), 0),
