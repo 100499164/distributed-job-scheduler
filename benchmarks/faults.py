@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from demos.fault_tools import docker, kill_registered_worker, reject_stale_completion
 from tools.client import call, page_all, sequential, write_json
 
+STOPPED_SERVICES = {"redis": "redis", "scheduler-long": "scheduler"}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -72,6 +74,15 @@ def main():
 
     print("Original RUNNING attempt: " + json.dumps(old), flush=True)
 
+    try:
+        inject_and_verify(args, job, old, original_payloads, deadline)
+    finally:
+        # Also after a failure or Ctrl-C: Compose does not restart a service that was stopped by hand.
+        if args.fault in STOPPED_SERVICES:
+            docker("start", STOPPED_SERVICES[args.fault])
+
+
+def inject_and_verify(args, job, old, original_payloads, deadline):
     started = time.monotonic()
     fault_wall = datetime.now(timezone.utc).isoformat()
 
@@ -136,7 +147,6 @@ def main():
                 raise RuntimeError("Task identities or payloads changed across recovery")
 
             if args.fault == "redis":
-                docker("start", "redis")
                 if any(call(args.api, f"/v1/tasks/{t['id']}/attempts")["items"][1:] for t in tasks):
                     raise RuntimeError("Losing Redis must not cost any attempt")
 
