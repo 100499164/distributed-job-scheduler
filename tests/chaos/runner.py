@@ -39,16 +39,34 @@ class Run:
         self.history, self.problems = [], []
         self.counts = Counter()
         self.ids = {}
+        self.links, self.processes, self.frozen = {}, {}, set()
+        self.db = None
         # Set to abandon the run: at the end, or at the first broken invariant.
         self.stop = threading.Event()
 
     # Setup
 
     def execute(self):
-        output = self.output
-        output.mkdir(parents=True, exist_ok=True)
-        write_json(output / "plan.json", self.plan)
+        self.output.mkdir(parents=True, exist_ok=True)
+        write_json(self.output / "plan.json", self.plan)
+        final = None
+        try:
+            final = self.run_cluster()
+        except BaseException as exc:
+            self.problems.append(f"the run crashed: {exc!r}")
+            raise
+        finally:
+            # Written even after a crash, which is when they are needed most.
+            with (self.output / "history.jsonl").open("w") as file:
+                file.writelines(json.dumps(event) + "\n" for event in self.history)
+            if final:
+                write_json(self.output / "final.json", final)
+                self.problems += check(self.plan, self.history, final)
+            report = self.report(final)
+            write_json(self.output / "report.json", report)
+        return report
 
+    def run_cluster(self):
         # A fixed port, because Docker may publish a different one when a container restarts.
         redis_port = free_port()
         with (
@@ -61,15 +79,15 @@ class Run:
             }
             self.dsn = postgres.get_connection_url().replace("postgresql+psycopg2://", "postgresql://")
             settings = {**SETTINGS, "REDIS_URL": f"redis://127.0.0.1:{redis_port}/0"}
-            self.cluster = Cluster(self.dsn, output, settings)
+            self.cluster = Cluster(self.dsn, self.output, settings)
             if self.app:
                 self.cluster.app = self.app
-            self.links = {f"link-{n}": Link(f"{self.plan['seed']}-{n}") for n in [*range(WORKERS), "client"]}
-            self.processes, self.frozen = {}, set()
-            self.db = None
+            self.links.update(
+                {f"link-{n}": Link(f"{self.plan['seed']}-{n}") for n in [*range(WORKERS), "client"]}
+            )
             try:
                 self.start_cluster()
-                final = self.run_plan()
+                return self.run_plan()
             finally:
                 self.stop.set()
                 self.repair()
@@ -78,15 +96,6 @@ class Run:
                     link.close()
                 if self.db:
                     self.db.close()
-
-        with (output / "history.jsonl").open("w") as file:
-            file.writelines(json.dumps(event) + "\n" for event in self.history)
-        if final:
-            write_json(output / "final.json", final)
-            self.problems += check(self.plan, self.history, final)
-        report = self.report(final)
-        write_json(output / "report.json", report)
-        return report
 
     def start_cluster(self):
         self.cluster.start_api()
@@ -280,7 +289,14 @@ class Run:
     def settle(self):
         deadline = time.monotonic() + SETTLE_SECONDS
         while True:
-            final = self.collect()
+            try:
+                final = self.collect()
+            except OSError as exc:
+                # The API may still be discarding connections that a fault cut.
+                if time.monotonic() > deadline or self.stop.wait(0.5):
+                    self.problems.append(f"the final state could not be read: {exc!r}")
+                    return None
+                continue
             states = [job["status"] for job in final["jobs"].values()]
             tasks = [task["status"] for tasks in final["tasks"].values() for task in tasks]
             done = TERMINAL.issuperset(states + tasks) and all(final["schedulers_ready"])
