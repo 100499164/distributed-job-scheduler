@@ -1,5 +1,8 @@
 """Redis may only affect latency: losing it, or one scheduler, must never affect results."""
 
+import json
+import signal
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.request import urlopen
@@ -132,6 +135,73 @@ def test_idle_pool_beyond_the_descriptor_limit_does_not_block_heartbeats(db, dsn
         cluster.close()
 
     assert held >= 100
+
+
+@pytest.fixture
+def patient_cluster(db, dsn, redis_url, tmp_path):
+    """No worker expires and no sweep repairs a lost hint during the test."""
+    Redis.from_url(redis_url).flushall()
+    slow = {"WORKER_TIMEOUT_MS": "60000", "RECOVERY_INTERVAL_MS": "60000"}
+    cluster = Cluster(dsn, tmp_path, {**FAST, **slow, "REDIS_URL": redis_url})
+    try:
+        cluster.start_api()
+        cluster.start_scheduler()
+        yield cluster
+    finally:
+        cluster.close()
+
+
+def send_claim(port, worker, wait_ms):
+    """Send a claim without waiting for its answer, and return the open connection."""
+    claim = {"workerId": worker, "claimRequestId": str(uuid4()), "waitMs": wait_ms}
+    body = json.dumps(claim).encode()
+    head = (
+        "POST /internal/v1/claims HTTP/1.1\r\nHost: scheduler\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n"
+    )
+    connection = socket.create_connection(("127.0.0.1", port))
+    connection.sendall(head.encode() + body)
+    return connection
+
+
+def test_scheduler_that_thaws_ignores_abandoned_claims(patient_cluster, db):
+    port = free_port()
+    patient_cluster.spawn_scheduler(port)
+    other = Client(f"http://127.0.0.1:{port}")
+    workers = [register(other)[0] for _ in range(20)]
+
+    patient_cluster.scheduler.send_signal(signal.SIGSTOP)
+    try:
+        for worker in workers:
+            send_claim(patient_cluster.scheduler_port, worker, 0).close()
+        create(patient_cluster.api_url, count=30, end=1000)
+    finally:
+        patient_cluster.scheduler.send_signal(signal.SIGCONT)
+
+    # Served after the abandoned ones, and shows that the scheduler works again.
+    client = Client(patient_cluster.scheduler_url)
+    assignment, _ = waiting_claim(client, register(client)[0], 0)
+    time.sleep(1)
+    attempts = db.run(lambda c: c.execute("SELECT id FROM task_attempts").fetchall())
+    assert [str(attempt["id"]) for attempt in attempts] == [assignment["attemptId"]]
+
+
+def test_hint_taken_by_a_disconnected_worker_reaches_another(patient_cluster):
+    client = Client(patient_cluster.scheduler_url)
+    gone, alive = register(client)[0], register(client)[0]
+    connection = send_claim(patient_cluster.scheduler_port, gone, 5000)
+    time.sleep(0.5)
+    connection.close()
+
+    with ThreadPoolExecutor() as pool:
+        waiting = pool.submit(waiting_claim, client, alive)
+        time.sleep(0.5)
+        started = time.monotonic()
+        create(patient_cluster.api_url, count=1, end=100)
+        assignment, _ = waiting.result()
+
+    assert assignment is not None
+    assert time.monotonic() - started < 1
 
 
 def test_waiting_claim_receives_retry_when_its_backoff_elapses(redis_cluster):

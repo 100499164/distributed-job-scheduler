@@ -44,6 +44,7 @@ transaction. Redis can be flushed or killed mid-job and the only effect is laten
 | Redis hangs without closing     | Noticed within a second by a periodic probe; then the same as above                       |
 | One of several schedulers dies  | Workers move to the next URL and keep their leases                                        |
 | Worker dies in a cancelled job  | Its attempt is closed without a retry                                                     |
+| A frozen scheduler resumes      | Claims abandoned meanwhile are ignored; any that slips through times out later            |
 | Every scheduler is down         | Workers keep computing and retry; leases that expire meanwhile are recovered on restart   |
 | PostgreSQL dies                 | **Everything stops** until it returns. It is a single point of failure in this deployment |
 

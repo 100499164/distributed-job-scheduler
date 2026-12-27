@@ -34,9 +34,13 @@ class Pool:
         self.wakeup = Wakeup(url, Metrics())
         self.scheduler = Scheduler(db, Settings(), wakeup=self.wakeup)
 
-    async def wait(self, scheduler=None, worker=None, connected=True, wait_ms=3000):
+    async def wait(self, scheduler=None, worker=None, leaves=False, wait_ms=3000):
+        checks = []
+
         async def disconnected():
-            return not connected
+            # Still there when the claim arrives; gone by the time it is woken.
+            checks.append(1)
+            return leaves and len(checks) > 1
 
         scheduler = scheduler or self.scheduler
         worker = worker or await asyncio.to_thread(register, scheduler)
@@ -93,7 +97,7 @@ def test_woken_worker_leaves_the_hints_of_others(pool):
 
 def test_hint_of_a_disconnected_worker_reaches_another(pool):
     async def scenario():
-        gone = asyncio.create_task(pool.wait(connected=False))
+        gone = asyncio.create_task(pool.wait(leaves=True))
         await asyncio.sleep(0.3)
         alive = asyncio.create_task(pool.wait())
         await asyncio.sleep(0.3)

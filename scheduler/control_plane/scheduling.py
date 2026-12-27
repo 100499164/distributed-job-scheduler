@@ -1,3 +1,4 @@
+import asyncio
 import random
 import time
 from collections.abc import Awaitable, Callable
@@ -578,6 +579,14 @@ class Scheduler:
         worker would starve heartbeats and expire healthy workers.
         """
         deadline = time.monotonic() + request.wait_ms / 1000
+
+        # A scheduler that was frozen finds claims whose workers have since moved to another one. Work
+        # assigned to them would block until its timeout and use up an attempt. Requests are read before
+        # the closing of their connection, so let the event loop see it first.
+        await asyncio.sleep(0)
+        if await disconnected():
+            return None
+
         assignment = await run_in_threadpool(self.claim, request)
 
         if assignment or not request.wait_ms or self.wakeup is None:
