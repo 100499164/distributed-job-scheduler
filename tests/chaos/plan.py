@@ -45,9 +45,9 @@ FAULTS = {
 def payload(random):
     operation = random.choice(["PRIME_COUNT", "PRIME_COUNT", "MONTE_CARLO_PI", "RANGE_SUM"])
     if operation == "PRIME_COUNT":
-        return {"operation": operation, "fromInclusive": 2, "toExclusive": random.randint(800_000, 2_500_000)}
+        return {"operation": operation, "fromInclusive": 2, "toExclusive": random.randint(20_000, 80_000)}
     if operation == "MONTE_CARLO_PI":
-        samples = random.randint(5_000_000, 25_000_000)
+        samples = random.randint(300_000, 900_000)
         return {"operation": operation, "samples": samples, "seed": random.randrange(2**32)}
     start = random.randint(-1_000_000, 1_000_000)
     return {"operation": operation, "fromInclusive": start, "toExclusive": start + random.randint(100, 10**6)}

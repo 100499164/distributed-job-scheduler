@@ -12,6 +12,9 @@ A run starts an API, two schedulers, four workers, PostgreSQL and Redis. Four cl
 cancel and read 40 jobs for 30 s while faults overlap. Then every fault is repaired and the system has
 60 s to finish all the work.
 
+Workers run the real code, but each task mostly waits (up to 3 s) before a small computation. Otherwise
+the same seed would mean a different test on a slow machine.
+
 ```sh
 python -m pytest tests/chaos                                          # one fixed seed
 python -m tests.chaos.runner --seed 7                                 # any other
@@ -62,7 +65,8 @@ finished jobs fails as well, because it would prove nothing.
 | Attempts of lost workers are never recovered     | Their jobs never finish                            |
 
 The first one escaped at first: plans had a single partition, which rarely coincides with a task that is
-running again elsewhere. With more partitions, 7 of 8 seeds caught it, so this check tries up to four.
+running again elsewhere. Even now a single seed is not enough: of eight, six caught the first bug and three
+the second. This check tries up to eight and stops at the first that notices.
 
 PostgreSQL stops some variants of these bugs by itself. A second success for a task violates a unique
 index, and a cancelled job cannot return to `RUNNING` while it has open tasks.

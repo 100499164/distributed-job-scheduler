@@ -37,7 +37,7 @@ def test_guarantees_hold_under_random_faults():
 def test_broken_scheduler_is_detected(mutant):
     # The bug only shows when faults coincide with the right work, so one seed can miss it.
     problems = []
-    for seed in range(1, 5):
+    for seed in range(1, 9):
         problems += run(generate(seed), OUTPUT / f"{mutant}-{seed}", mutant)["problems"]
         if any(evidence in problem for problem in problems for evidence in EVIDENCE[mutant]):
             return

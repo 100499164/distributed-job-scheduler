@@ -120,7 +120,7 @@ class Run:
             self.processes[name] = self.cluster.spawn_scheduler(self.ports[name], wait=False)
         else:
             extra = {"SCHEDULER_URL": self.worker_urls[name], "WORKER_CAPACITY": "2"}
-            self.processes[name] = self.cluster.spawn(name, ["-m", "scheduler.worker.runtime"], extra)
+            self.processes[name] = self.cluster.spawn(name, ["-m", "tests.chaos.worker"], extra)
 
     # Execution
 
