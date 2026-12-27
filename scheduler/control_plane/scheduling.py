@@ -586,13 +586,35 @@ class Scheduler:
         operations = await run_in_threadpool(self._operations, request.worker_id)
 
         while (remaining := deadline - time.monotonic()) > 0:
-            if not await self.wakeup.wait(operations, remaining) or await disconnected():
+            if not await self.wakeup.wait(operations, remaining):
                 return None
 
-            if assignment := await run_in_threadpool(self.claim, request):
-                return assignment
+            if await disconnected():
+                await self._pass_hint_on(operations)
+                return None
+
+            try:
+                if assignment := await run_in_threadpool(self.claim, request):
+                    return assignment
+
+                await self.wakeup.clear(operations)
+
+                if assignment := await run_in_threadpool(self.claim, request):
+                    return assignment
+
+            except Exception:
+                await self._pass_hint_on(operations)
+                raise
 
         return None
+
+    async def _pass_hint_on(self, operations: list[str]) -> None:
+        # The token went to a worker that cannot use it. Which operation it was for is not known, and
+        # an unnecessary one only costs an empty claim.
+        assert self.wakeup is not None
+
+        for operation in operations:
+            await run_in_threadpool(self.wakeup.signal, operation, 1)
 
     def _operations(self, worker_id: UUID) -> list[str]:
         return self.db.run(

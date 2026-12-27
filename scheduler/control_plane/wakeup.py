@@ -131,13 +131,7 @@ class Wakeup:
                 if self.probe is None or self.probe.done():
                     self.probe = asyncio.create_task(self._probe())
                 try:
-                    if await self.waiting.blpop(keys, timeout=seconds) is None:
-                        return False
-                    # The caller claims after this, so it sees all work signalled by the deleted tokens;
-                    # later work leaves new ones. Otherwise leftovers of a finished job would each cost
-                    # an empty claim.
-                    await self.waiting.delete(*keys)
-                    return True
+                    return await self.waiting.blpop(keys, timeout=seconds) is not None
                 finally:
                     self.deadlines.discard(deadline)
         except MaxConnectionsError:
@@ -148,6 +142,22 @@ class Wakeup:
             if self._available():
                 self._failed(exc)
             return False
+
+    async def clear(self, operations: Sequence[str]) -> None:
+        """Drop leftover tokens, which would otherwise cost an empty claim each.
+
+        Work may be signalled just before this, so the caller must look for it again afterwards.
+        """
+        if not self._available():
+            return
+        try:
+            async with asyncio.timeout(TIMEOUT_SECONDS):
+                await self.waiting.delete(*[key(operation) for operation in operations])
+        except MaxConnectionsError:
+            pass
+        except (RedisError, OSError) as exc:
+            if self._available():
+                self._failed(exc)
 
     async def close(self) -> None:
         if self.probe:
