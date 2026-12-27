@@ -10,6 +10,7 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from typing import Any, TypedDict, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -63,10 +64,11 @@ class Client:
                 if exc.status == 503:
                     self._leave(url)
                 raise
-            except OSError as exc:  # URLError and timeouts included
+            except (OSError, HTTPException) as exc:
+                # The second one means that the scheduler died halfway through its answer.
                 self._leave(url)
                 error = exc
-        raise error
+        raise ConnectionError("No scheduler answered") from error
 
     def _leave(self, url: str) -> None:
         # Derived from the failed URL so that two threads failing at once advance only one step.
@@ -85,7 +87,7 @@ class Client:
         except HTTPError as exc:
             try:
                 error = json.load(exc)
-            except (ValueError, OSError):
+            except ValueError:
                 error = {"code": "HTTP_ERROR"}
 
             raise RemoteError(exc.code, error) from None
